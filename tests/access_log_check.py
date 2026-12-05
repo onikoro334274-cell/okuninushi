@@ -3,7 +3,7 @@
 
 The 404 given to a non-member must stay indistinguishable from
 "project does not exist" (existence hiding) — that response does
-not change. The server records the denial for operators in a
+not change. Alongside it sits the operator-side record: a
 structured, greppable server-log line naming the surface, the
 user and the project, plus the remedy command.
 

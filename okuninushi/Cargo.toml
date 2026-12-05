@@ -4,7 +4,7 @@ version = "0.1.0"
 edition = "2021"
 license = "MIT"
 authors = ["onikoro334274-cell"]
-description = "Okuninushi - self-hosted Git platform with Redmine-style project management (Phase 1 MVP)"
+description = "Okuninushi - self-hosted Git platform with Redmine-style project management"
 
 [[bin]]
 name = "okuninushi"

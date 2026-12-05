@@ -4,24 +4,24 @@
 Boots the release binary against a throwaway data directory and
 verifies:
 
-      - a non-member's API answer for an existing project is a 404
+  - a non-member's API answer for an existing project is a 404
         byte-identical to the answer for a nonexistent project
         (existence hiding, docs/security.md T-1), with the hint
         wording naming both causes
       - `okuninushi add-project-member` and
         `okuninushi create-ai-user --project` grant the membership
         that fixes the worker's 404 (bad key / bad role refused)
-      - GET /api/v1/projects/:key/issues/:number fetches an issue
+  - GET /api/v1/projects/:key/issues/:number fetches an issue
         by its per-project (UI) number; /api/v1/issues/:id keeps
         working
-      - GET /api/v1/statuses and /api/v1/trackers return the master
+  - GET /api/v1/statuses and /api/v1/trackers return the master
         lists (401 when unauthenticated); the issue list accepts
         `subject~` as a partial-match subject filter
-      - time-entry activity validation accepts the project's own
+  - time-entry activity validation accepts the project's own
         activity names (a migrated 設計作業 entry seeded straight
         into the DB, mikazuchi-import style) on top of the seeded
         five, per project, and still refuses arbitrary new names
-      - the header user label shows the login once when the display
+  - the header user label shows the login once when the display
         name equals it (or is "login (login)", the bootstrap
         admin's shape), and keeps "display (login)" otherwise;
         member pickers dedupe the same way
@@ -266,26 +266,26 @@ def main() -> int:
 
         # ---------------- header label dedupe -------------------
         _, _, dash = admin.get("/")
-        check("#14 header: display==login shows the login once",
+        check("header: display==login shows the login once",
               '<span class="user-name">admin</span>' in dash
               and "admin (admin)" not in dash)
-        check("#14 sidebar: display==login shows the login once",
+        check("sidebar: display==login shows the login once",
               '<span class="side-user-name">admin</span>' in dash)
 
         boss = login_client(port, "boss", BOSS_PW)
         _, _, dash = boss.get("/")
-        check("#14 header: 'boss (boss)' display collapses to one login",
+        check("header: 'boss (boss)' display collapses to one login",
               '<span class="user-name">boss</span>' in dash
               and "boss (boss)" not in dash)
 
         _, _, dash = koro.get("/")
-        check("#14 header: distinct display name keeps 'display (login)'",
+        check("header: distinct display name keeps 'display (login)'",
               '<span class="user-name">ころ (koro)</span>' in dash)
 
         # Member picker on the new-issue page (admin is demo's owner):
         # the option label must not read "admin (admin)".
         _, _, new_issue = admin.get("/demo/issues/new")
-        check("#14 assignee picker: no duplicated label",
+        check("assignee picker: no duplicated label",
               "admin (admin)" not in new_issue and ">admin</option>" in new_issue)
 
         # ---------------- non-member 404 --------------------------
@@ -293,12 +293,12 @@ def main() -> int:
             port, "GET", "/api/v1/projects/demo/issues", bearer(ai_token))
         st_ghost, _, body_ghost = api(
             port, "GET", "/api/v1/projects/nosuchkey/issues", bearer(ai_token))
-        check("#9 non-member gets 404 for an existing project",
+        check("non-member gets 404 for an existing project",
               st_member == 404, f"status={st_member}")
-        check("#9 existence hiding: non-member and nonexistent answers identical",
+        check("existence hiding: non-member and nonexistent answers identical",
               st_ghost == 404 and body_member == body_ghost,
               f"ghost={st_ghost} member_body={body_member[:100]} ghost_body={body_ghost[:100]}")
-        check("#9 the shared 404 names both causes (hint wording)",
+        check("the shared 404 names both causes (hint wording)",
               "not a project member" in body_member, body_member[:120])
 
         # An issue for the later steps, created by the admin (owner).
@@ -315,33 +315,33 @@ def main() -> int:
         # ---------------- membership CLI (server stopped) ---------
         proc = run([BINARY, "add-project-member", "aibot", "demo"],
                    env=env, check_rc=False)
-        check("#9 add-project-member grants membership (default developer)",
+        check("add-project-member grants membership (default developer)",
               proc.returncode == 0 and "developer" in proc.stdout,
               f"rc={proc.returncode} out={proc.stdout[:120]} err={proc.stderr[:120]}")
         proc = run([BINARY, "add-project-member", "aibot", "nosuchkey"],
                    env=env, check_rc=False)
-        check("#9 add-project-member refuses a nonexistent project",
+        check("add-project-member refuses a nonexistent project",
               proc.returncode != 0, f"rc={proc.returncode}")
         proc = run([BINARY, "add-project-member", "aibot", "demo", "superuser"],
                    env=env, check_rc=False)
-        check("#9 add-project-member refuses an unknown role",
+        check("add-project-member refuses an unknown role",
               proc.returncode != 0, f"rc={proc.returncode}")
         proc = run([BINARY, "add-project-member", "ghostuser", "demo"],
                    env=env, check_rc=False)
-        check("#9 add-project-member refuses a nonexistent user",
+        check("add-project-member refuses a nonexistent user",
               proc.returncode != 0, f"rc={proc.returncode}")
 
         out = run([BINARY, "create-ai-user", "bot2", "Bot Two",
                    "--project", "second"], env=env).stdout
         bot2_token = parse_token(out)
-        check("#9 create-ai-user --project creates the user and membership",
+        check("create-ai-user --project creates the user and membership",
               bot2_token is not None and "added 'bot2'" in out, out[:200])
         proc = run([BINARY, "create-ai-user", "bot3", "--project", "nosuchkey"],
                    env=env, check_rc=False)
-        check("#9 create-ai-user --project refuses a nonexistent project",
+        check("create-ai-user --project refuses a nonexistent project",
               proc.returncode != 0, f"rc={proc.returncode}")
         proc = run([BINARY, "create-ai-user", "bot3"], env=env, check_rc=False)
-        check("#9 the refused --project run created no user (bot3 creatable now)",
+        check("the refused --project run created no user (bot3 creatable now)",
               proc.returncode == 0, f"rc={proc.returncode} err={proc.stderr[:120]}")
 
         # ------------- seed: a migrated time entry ----------------
@@ -359,57 +359,57 @@ def main() -> int:
         # ---------------- after membership ------------------------
         st, _ = api_json(port, "GET", "/api/v1/projects/demo/issues",
                          bearer(ai_token))
-        check("#9 after add-project-member the AI user can list issues",
+        check("after add-project-member the AI user can list issues",
               st == 200, f"status={st}")
         st, _ = api_json(port, "GET", "/api/v1/projects/second/issues",
                          bearer(ai_token))
-        check("#9 membership is per-project (aibot still locked out of second)",
+        check("membership is per-project (aibot still locked out of second)",
               st == 404, f"status={st}")
         st, _ = api_json(port, "GET", "/api/v1/projects/second/issues",
                          bearer(bot2_token))
-        check("#9 --project membership works for bot2 on second",
+        check("--project membership works for bot2 on second",
               st == 200, f"status={st}")
         st, _ = api_json(port, "GET", "/api/v1/projects/demo/issues",
                          bearer(bot2_token))
-        check("#9 bot2 is not a member of demo (404)",
+        check("bot2 is not a member of demo (404)",
               st == 404, f"status={st}")
 
         # ---------------- issue by number -------------------------
         st, by_number = api_json(
             port, "GET", f"/api/v1/projects/demo/issues/{issue_number}",
             bearer(ai_token))
-        check("#11 GET by project number returns the issue",
+        check("GET by project number returns the issue",
               st == 200 and by_number.get("id") == issue_id
               and by_number.get("number") == issue_number
               and "journals" in by_number,
               f"status={st} body={str(by_number)[:160]}")
         st, by_id = api_json(port, "GET", f"/api/v1/issues/{issue_id}",
                              bearer(ai_token))
-        check("#11 the by-id endpoint still works",
+        check("the by-id endpoint still works",
               st == 200 and by_id.get("number") == issue_number,
               f"status={st}")
         st, _ = api_json(port, "GET", "/api/v1/projects/demo/issues/9999",
                          bearer(ai_token))
-        check("#11 unknown number is a 404", st == 404, f"status={st}")
+        check("unknown number is a 404", st == 404, f"status={st}")
         st, _ = api_json(port, "GET", "/api/v1/projects/second/issues/1",
                          bearer(ai_token))
-        check("#11 by-number also enforces membership (404 for non-member)",
+        check("by-number also enforces membership (404 for non-member)",
               st == 404, f"status={st}")
 
         # ---------------- statuses / trackers / subject~ ----------
         st, statuses = api_json(port, "GET", "/api/v1/statuses", bearer(ai_token))
         names = [s.get("name") for s in statuses.get("statuses", [])]
-        check("#12 GET /api/v1/statuses lists the seeded statuses",
+        check("GET /api/v1/statuses lists the seeded statuses",
               st == 200 and "新規" in names
               and all({"id", "name", "is_closed", "position"}
                       <= set(s) for s in statuses.get("statuses", [])),
               f"status={st} names={names}")
         st, trackers = api_json(port, "GET", "/api/v1/trackers", bearer(ai_token))
         tnames = [t.get("name") for t in trackers.get("trackers", [])]
-        check("#12 GET /api/v1/trackers lists the seeded trackers",
+        check("GET /api/v1/trackers lists the seeded trackers",
               st == 200 and "タスク" in tnames, f"status={st} names={tnames}")
         st, _, _ = api(port, "GET", "/api/v1/statuses", {})
-        check("#12 statuses requires authentication (401)",
+        check("statuses requires authentication (401)",
               st == 401, f"status={st}")
 
         for subject in ("請求書の送付", "別の件名タスク"):
@@ -420,19 +420,19 @@ def main() -> int:
         st, lst = api_json(port, "GET", f"/api/v1/projects/demo/issues?{q}",
                            bearer(ai_token))
         subjects = sorted(i["subject"] for i in lst.get("issues", []))
-        check("#12 subject~ filters by partial match",
+        check("subject~ filters by partial match",
               st == 200 and subjects == ["請求書の確認", "請求書の送付"],
               f"status={st} subjects={subjects}")
         q = urllib.parse.urlencode({"subject~": "送付"})
         st, lst = api_json(port, "GET", f"/api/v1/projects/demo/issues?{q}",
                            bearer(ai_token))
-        check("#12 subject~ narrows to the single matching issue",
+        check("subject~ narrows to the single matching issue",
               st == 200 and len(lst.get("issues", [])) == 1
               and lst["issues"][0]["subject"] == "請求書の送付",
               f"status={st} n={len(lst.get('issues', []))}")
         st, lst = api_json(port, "GET", "/api/v1/projects/demo/issues",
                            bearer(ai_token))
-        check("#12 without subject~ the full list is returned",
+        check("without subject~ the full list is returned",
               st == 200 and len(lst.get("issues", [])) == 3,
               f"status={st} n={len(lst.get('issues', []))}")
 
@@ -441,21 +441,21 @@ def main() -> int:
         st, entry = api_json(port, "POST", te_url, bearer(ai_token), {
             "spent_on": "2026-12-02", "hours": 1.0,
             "activity": "設計作業", "comment": "migrated category"})
-        check("#13 the project's migrated activity （設計作業） is accepted",
+        check("the project's migrated activity （設計作業） is accepted",
               st == 201 and entry.get("activity") == "設計作業",
               f"status={st} body={str(entry)[:160]}")
         st, _, body = api(port, "POST", te_url, bearer(ai_token), {
             "spent_on": "2026-12-02", "hours": 1.0, "activity": "開発作業"})
-        check("#13 an activity the project does not have is still refused",
+        check("an activity the project does not have is still refused",
               st == 400 and "設計作業" in body,
               f"status={st} body={body[:160]}")
         st, entry = api_json(port, "POST", te_url, bearer(ai_token), {
             "spent_on": "2026-12-02", "hours": 0.5, "activity": "開発"})
-        check("#13 a seeded default activity still works",
+        check("a seeded default activity still works",
               st == 201, f"status={st}")
         st, lst = api_json(port, "GET", te_url, bearer(ai_token))
         total = lst.get("total_hours")
-        check("#13 seeded + new entries add up (1.5 + 1.0 + 0.5 = 3.0)",
+        check("seeded + new entries add up (1.5 + 1.0 + 0.5 = 3.0)",
               st == 200 and total == 3.0, f"status={st} total={total}")
 
         # The allowance is per project: second has no migrated entry,
@@ -468,43 +468,43 @@ def main() -> int:
                          bearer(bot2_token), {
                              "spent_on": "2026-12-02", "hours": 1.0,
                              "activity": "設計作業"})
-        check("#13 the allowance does not leak into another project",
+        check("the allowance does not leak into another project",
               st == 400, f"status={st}")
 
         # The web form offers the project's activities too.
         _, _, detail = admin.get(f"/demo/issues/{issue_number}")
-        check("#13 issue page activity <select> includes the migrated name",
+        check("issue page activity <select> includes the migrated name",
               '<option value="設計作業"' in detail)
 
         # ---------------- Issue status transitions -------------------
         st, tr = api_json(port, "GET", f"/api/v1/issues/{issue_id}/transitions",
                           bearer(ai_token))
         tnames = [t.get("name") for t in tr.get("transitions", [])]
-        check("#20 transitions endpoint lists the allowed targets from 新規",
+        check("transitions endpoint lists the allowed targets from 新規",
               st == 200 and tr.get("status") == "新規"
               and "進行中" in tnames and "却下" in tnames,
               f"status={st} names={tnames}")
         st, _, body = api(port, "PATCH", f"/api/v1/issues/{issue_id}",
                           bearer(ai_token), {"status_name": "完了"})
-        check("#20 a rejected transition names the allowed targets",
+        check("a rejected transition names the allowed targets",
               st == 400 and "allowed transitions from 新規" in body
               and "進行中" in body,
               f"status={st} body={body[:200]}")
         st, upd = api_json(port, "PATCH", f"/api/v1/issues/{issue_id}",
                            bearer(ai_token), {"status_name": "進行中"})
-        check("#20 the named transition itself succeeds",
+        check("the named transition itself succeeds",
               st == 200 and upd.get("status") == "進行中",
               f"status={st} body={str(upd)[:160]}")
         st, tr = api_json(port, "GET", f"/api/v1/issues/{issue_id}/transitions",
                           bearer(ai_token))
         tnames = [t.get("name") for t in tr.get("transitions", [])]
-        check("#20 the transitions list moves with the current status",
+        check("the transitions list moves with the current status",
               st == 200 and tr.get("status") == "進行中"
               and "レビュー中" in tnames and "新規" not in tnames,
               f"status={st} names={tnames}")
 
         # ---------------- ISO timestamps -----------------
-        check("#27 issue JSON pairs created_at with created_at_iso",
+        check("issue JSON pairs created_at with created_at_iso",
               isinstance(upd.get("created_at"), int)
               and isinstance(upd.get("created_at_iso"), str)
               and upd["created_at_iso"].endswith("Z")
@@ -512,20 +512,20 @@ def main() -> int:
               f"body={str(upd)[:200]}")
         st, lst = api_json(port, "GET", te_url, bearer(ai_token))
         entries = lst.get("time_entries", [])
-        check("#27 time entries pair created_at with created_at_iso",
+        check("time entries pair created_at with created_at_iso",
               st == 200 and len(entries) > 0
               and all(isinstance(e.get("created_at_iso"), str)
                       for e in entries),
               f"status={st} n={len(entries)}")
         st, c = api_json(port, "POST", f"/api/v1/issues/{issue_id}/comments",
                          bearer(ai_token), {"comment": "iso check"})
-        check("#27 comment creation pairs created_at with created_at_iso",
+        check("comment creation pairs created_at with created_at_iso",
               st == 201 and isinstance(c.get("created_at_iso"), str),
               f"status={st} body={str(c)[:160]}")
         st, detail = api_json(port, "GET", f"/api/v1/issues/{issue_id}",
                               bearer(ai_token))
         journals = detail.get("journals", [])
-        check("#27 journals in the detail view carry created_at_iso",
+        check("journals in the detail view carry created_at_iso",
               st == 200 and len(journals) > 0
               and all(isinstance(j.get("created_at_iso"), str)
                       for j in journals),

@@ -1,5 +1,4 @@
-//! Tracker / status / transition administration (DESIGN.md 5.2,
-//! leftover-features phase).
+//! Tracker / status / transition administration (DESIGN.md 5.2).
 //!
 //! Trackers, statuses and transitions are site-global definitions
 //! (their tables carry no project_id). Workflow administration

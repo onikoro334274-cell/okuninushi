@@ -15,19 +15,19 @@
 //!                                                      so rowids are never
 //!                                                      reused after the
 //!                                                      highest row is deleted)
-//!   6 = CreateIndex { table, column }                 (phase B)
-//!   7 = DropIndex   { table, column }                 (phase B)
-//!   8 = AddForeignKey { table, column, ref_table, ref_column } (phase B)
+//!   6 = CreateIndex { table, column }                 (indexes)
+//!   7 = DropIndex   { table, column }                 (indexes)
+//!   8 = AddForeignKey { table, column, ref_table, ref_column } (foreign keys)
 //!   9 = Patch       { table, rowid, [(col_idx, value)], Option<attrs> }
-//!                                                     (phase B partial update)
+//!                                                     (partial update)
 //!  10 = Journal     { seq, ts_micros, table, rowid, op, before, after
-//!                      [, flags] }   (phase C change journal; the
+//!                      [, flags] }   (change journal; the
 //!                      trailing flags byte is present in files
-//!                      written since the performance phase — bit 0
+//!                      written by newer versions — bit 0
 //!                      marks a change made by an AI actor — and
 //!                      defaults to 0 when absent)
-//!  11 = BatchBegin  { batch_id }     (performance phase)
-//!  12 = BatchCommit { batch_id }     (performance phase)
+//!  11 = BatchBegin  { batch_id }     (atomic batches)
+//!  12 = BatchCommit { batch_id }     (atomic batches)
 //!
 //! Every mutation (tags 2/3/4/9) is written together with its Journal
 //! record in a single append + fsync, so the journal can never diverge
@@ -158,8 +158,8 @@ pub enum JournalOp {
 /// `after` is `None` for deletes). Entries have a global, monotonically
 /// increasing `seq` (starting at 1) and a wall-clock timestamp.
 /// `ai` marks changes made by an AI actor (see
-/// [`Db::set_journal_ai`]); entries written before the performance
-/// phase have no marker and read back as `false`.
+/// [`Db::set_journal_ai`]); entries written by older versions
+/// have no marker and read back as `false`.
 #[derive(Clone, Debug, PartialEq)]
 pub struct JournalEntry {
     pub seq: u64,
@@ -731,7 +731,7 @@ impl Db {
         Ok(t.rows.len())
     }
 
-    // ---- phase B: indexes and foreign keys ----
+    // ---- indexes and foreign keys ----
 
     /// Create a secondary index on a column. The definition is
     /// persisted in the log; contents live in memory and are rebuilt
@@ -861,7 +861,7 @@ impl Db {
         Ok(t.fks.clone())
     }
 
-    // ---- phase B: queries ----
+    // ---- queries ----
 
     /// Run a structured single-table query (see [`Query`]).
     pub fn query(&self, q: &Query) -> Result<QueryRows> {
@@ -923,7 +923,7 @@ impl Db {
         }
     }
 
-    // ---- phase C: search and journal ----
+    // ---- search and journal ----
 
     /// Full-text search over a table's text (see `search.rs` for the
     /// bigram approach and scoring). Returns hits with score > 0,
@@ -2624,14 +2624,14 @@ fn encode_journal_into(w: &mut Writer, e: &JournalEntry) {
     });
     write_opt_row(w, e.before.as_ref());
     write_opt_row(w, e.after.as_ref());
-    // Trailing flags byte (performance phase). Readers that predate
+    // Trailing flags byte (added later). Readers that predate
     // it stop after the rows; newer readers treat a missing byte as 0.
     w.u8(if e.ai { JOURNAL_FLAG_AI } else { 0 });
 }
 
 /// Decode one journal entry (the record tag is already consumed).
-/// The trailing flags byte is optional so payloads written before
-/// the performance phase still decode (as `ai = false`).
+/// The trailing flags byte is optional so payloads written by older
+/// versions still decode (as `ai = false`).
 fn read_journal_entry(r: &mut Reader) -> Result<JournalEntry> {
     let seq = r.u64()?;
     let ts_micros = r.i64()?;

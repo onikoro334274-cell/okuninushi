@@ -393,7 +393,7 @@ project.no_repos: No repositories yet.
 project.no_commits: No commits yet
 project.col.last_commit: Last commit
 
-# ---- Plugins (additional phase) ----
+# ---- Plugins ----
 plugins.enable: Enable for this project
 plugins.hooks: Events
 plugins.provides: Provides
@@ -401,7 +401,7 @@ plugins.accuracy: Accuracy
 plugins.provider_not_approved: This plugin is not yet approved as a provider by a site administrator (approve it under /admin/plugins to enable it here)
 plugins.none: No plugins are installed (place them in the server's plugins directory)
 
-# ---- Gantt chart (additional phase) ----
+# ---- Gantt chart ----
 gantt.bar_title: "{start} - {due} ({ratio}%)"
 gantt.col.issue: Issue
 gantt.empty: No issues to display

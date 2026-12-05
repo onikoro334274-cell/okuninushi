@@ -866,7 +866,7 @@ pub async fn issue_transitions(state: AppState, req: Request) -> Response {
 
 /// GET /api/v1/projects/:key/issues/:number:
 /// fetch an issue by the per-project number the
-/// web UI shows (#399), instead of the database-wide id used by
+/// web UI shows, instead of the database-wide id used by
 /// /api/v1/issues/:id (kept for compatibility). Same response
 /// shape as the by-id endpoint.
 pub async fn get_issue_by_number(state: AppState, req: Request) -> Response {

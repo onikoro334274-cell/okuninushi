@@ -9,6 +9,31 @@
 現行形式への移行完了を確認したうえで v2.25 で外した（詳細は v2.25 のエントリ）。旧形式のままの
 データは現行版では読めない。
 
+## v2.30 — 2026-12-05（内部表記の除去・install.sh 実地検証・Windows ランナーインストーラー）
+
+公開版 v2.29 への実地指摘を取り込んだ。利用者に出る文字列・
+コメント・メタデータに残っていた内部の通し番号と開発段階の
+参照を、install.sh・install-runner.ps1・run_all.sh の表示名・
+Cargo.toml の description・配信CSSや各所のコメント・テスト群
+から外した（挙動は無変更、テスト期待値は追随）。
+mikazuchi の `cargo test`（9件）が合格を確認。
+install.sh は x86_64 の Debian 13 で隔離した条件で
+install→再実行（冪等）→--dry-run（無変更）→--with-ssh-git
+（sshd -T の差分は追加分のみ・既存ログイン不変）→uninstall
+（データ保持）まで実地検証し、検証で見つかった
+「モード700の親ディレクトリ配下に --root を置くとサービスが
+起動できない」件への事前警告を install.sh に追加した。
+README のメモリ表記には測った条件と実地報告値（22.9 MB）を
+併記した。hayatama/install-runner.ps1 は Windows 用に
+1本で入れて動く形へ全面改修した（token_file＋icacls、
+pwsh＋UTF-8 前置き、pass_env 既定、対象プロジェクト必須、
+常駐3択、PID 指定の停止、待ちジョブ確認、導入後の接続確認、
+-DryRun）。Windows 実機での実行は未検証で、その旨を
+スクリプトと docs/install.md に明記した。本体（サーバー）の
+Windows 対応は評価のみで実装していない。
+機能・DB スキーマ・ディスク形式は無変更。
+設計は DESIGN.md 5.30 節を参照。
+
 ## v2.29 — 2026-12-05（公開版からの採用分・README拡充）
 
 Cargo.toml 5件（kunitokotachi／ukihashi／omoikane／okuninushi／

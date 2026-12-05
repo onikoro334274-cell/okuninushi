@@ -4,7 +4,7 @@ version = "0.1.0"
 edition = "2021"
 license = "MIT"
 authors = ["onikoro334274-cell"]
-description = "Omoikane: a small self-made relational-but-NoSQL-like database with a log-structured storage engine, SQL subset + JSON query API, secondary indexes, foreign keys, full-text/vector search and a change journal (Phases A-C)"
+description = "Omoikane: a small self-made relational-but-NoSQL-like database with a log-structured storage engine, SQL subset + JSON query API, secondary indexes, foreign keys, full-text/vector search and a change journal"
 
 # This crate is a member of the parent git-platform
 # workspace and is linked into okuninushi as its database engine.

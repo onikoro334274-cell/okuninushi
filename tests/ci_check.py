@@ -939,7 +939,7 @@ def main() -> int:
                 runner_proc.kill()
             runner_proc = None
 
-        # --- artifact downloads to downstream jobs --------
+        # --- Artifact downloads to downstream jobs --------
         # `verify` names only `build` in downloads: it must find
         # build's dist/app.bin in its workspace (a), must NOT see
         # the un-named `other` job's artifact (b), and a job naming

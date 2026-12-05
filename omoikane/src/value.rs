@@ -45,7 +45,7 @@ pub enum ColType {
     Bool,
     Timestamp,
     Json,
-    /// Fixed-dimension float vector (for embeddings; searched in phase C).
+    /// Fixed-dimension float vector (for embeddings; searched by the vector search API).
     Vector(u32),
 }
 

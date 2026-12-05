@@ -4,7 +4,7 @@ version = "0.1.0"
 edition = "2021"
 license = "MIT"
 authors = ["onikoro334274-cell"]
-description = "Standalone Omoikane data tools: mikazuchi (Okuninushi SQLite database, rusqlite era -> Omoikane file, Phase D) and mikazuchi-dumpimport (PostgreSQL / MySQL dumps and CSV -> Omoikane)."
+description = "Standalone Omoikane data tools: mikazuchi (Okuninushi SQLite database, rusqlite era -> Omoikane file) and mikazuchi-dumpimport (PostgreSQL / MySQL dumps and CSV -> Omoikane)."
 
 # Standalone on purpose: the main workspace must stay free of the
 # rusqlite dependency, so this tool lives in its own workspace and

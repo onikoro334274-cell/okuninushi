@@ -262,7 +262,7 @@ def main() -> int:
         status, _, body = admin.get("/demo/app/branches")
         check("branch list shows main", status == 200 and "main" in body)
 
-        # --- tags: list page, switcher, ?ref= tree/blob --
+        # --- tags: list page, switcher, ?ref= tree/blob ----------------
         git(["tag", "v1.0"], cwd=clone)
         proc = git(["push", "origin", "v1.0"], cwd=clone, check_rc=False)
         check("git push of a tag", proc.returncode == 0,

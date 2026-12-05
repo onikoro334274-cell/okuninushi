@@ -2,9 +2,10 @@
 
 Lightweight, self-hosted DevOps for humans and AI agents — a GitLab + Redmine alternative built from
 scratch in Rust. Git hosting, issues, time tracking, wiki, CI & AI workers. The app process itself
-idles at ~8 MB RSS on a fresh instance and ~23 MB with about 450 issues and 17 repositories
-(measured on a Raspberry Pi 4 after 10 minutes idle; memory grows with the amount of data), so the stack runs comfortably
-on a Raspberry Pi or a small VPS. It also
+idles at ~8 MB RSS (measured idle on a 1 GB test instance with little data), so the stack runs comfortably
+on a Raspberry Pi or a small VPS. Memory use does grow with the amount of data held: in a field
+deployment with 455 issues and 17 repositories, the app process was reported at 22.9 MB RSS
+ten minutes after startup. It also
 ships its own web framework (kunitokotachi), reverse proxy (ukihashi), embedded database (omoikane),
 a polling CI runner, an AI-worker integration, and migration tools for GitLab and Redmine.
 Licensed under MIT. The documentation below is in Japanese.

@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Okuninushi / Omoikane command-line backup & restore checks.
 
-Covers the GitLab-style CLI added in the backup phase:
+Covers the GitLab-style backup CLI:
 
   * `okuninushi backup create / list / verify / restore`
     - seed a real instance, stop it, take a backup archive
@@ -106,9 +106,9 @@ def check_private_tree(root: str, label: str) -> None:
     0700 and nothing inside it is group/other accessible, however
     loose the archived modes or the process umask were."""
     if os.name == "nt":
-        check(f"#34 {label}: permission check skipped on Windows", True)
+        check(f"{label}: permission check skipped on Windows", True)
         return
-    check(f"#34 {label}: data dir is 0700", mode_of(root) == 0o700,
+    check(f"{label}: data dir is 0700", mode_of(root) == 0o700,
           f"mode={oct(mode_of(root))}")
     offenders = []
     for dirpath, dirnames, filenames in os.walk(root):
@@ -120,7 +120,7 @@ def check_private_tree(root: str, label: str) -> None:
                 continue
             if mode_of(p) & 0o077:
                 offenders.append(f"file {p} {oct(mode_of(p))}")
-    check(f"#34 {label}: no group/other access inside the tree",
+    check(f"{label}: no group/other access inside the tree",
           not offenders, "; ".join(offenders[:4]))
 
 
@@ -291,13 +291,13 @@ def main() -> int:
 
         # --- Help, --data-dir, and orphan repository folders -----
         proc = run([BINARY, "backup", "--help"], env=env)
-        check("#22 backup --help prints usage and succeeds",
+        check("backup --help prints usage and succeeds",
               "usage: okuninushi backup" in proc.stdout, proc.stdout[:120])
         proc = run([BINARY, "backup", "restore", "--help"], env=env)
-        check("#22 backup restore --help prints usage and succeeds",
+        check("backup restore --help prints usage and succeeds",
               "usage: okuninushi backup" in proc.stdout, proc.stdout[:120])
         proc = run([BINARY, "backup", "create", "--help"], env=env)
-        check("#22 backup create --help prints usage and succeeds",
+        check("backup create --help prints usage and succeeds",
               "usage: okuninushi backup" in proc.stdout, proc.stdout[:120])
 
         # --data-dir aims a restore at a scratch directory without
@@ -308,13 +308,13 @@ def main() -> int:
         proc = run([BINARY, "backup", "restore", arc, "--yes",
                     "--backup-dir", backups, "--data-dir", scratch],
                    env=env_no_dir)
-        check("#22 restore --data-dir works without OKUNINUSHI_DATA_DIR",
+        check("restore --data-dir works without OKUNINUSHI_DATA_DIR",
               "restored" in proc.stdout
               and os.path.exists(os.path.join(scratch, "okuninushi.db")),
               proc.stdout[:200])
         check_private_tree(scratch, "restore --data-dir")
 
-        # Restore swaps the whole data directory, so
+        # Measured behaviour: restore swaps the whole data directory, so
         # a repo folder the archive does not contain does NOT stay
         # behind — it is removed with the replaced tree (and kept in
         # the pre-restore snapshot). The summary must name it.
@@ -324,10 +324,10 @@ def main() -> int:
             fh.write("not in any backup\n")
         proc = run([BINARY, "backup", "restore", arc, "--yes",
                     "--backup-dir", backups], env=env)
-        check("#23 restore names on-disk repos missing from the archive",
+        check("restore names on-disk repos missing from the archive",
               "warning:" in proc.stdout and "ghostkey" in proc.stdout,
               proc.stdout[-400:])
-        check("#23 the orphan repo folder is gone after restore",
+        check("the orphan repo folder is gone after restore",
               not os.path.exists(orphan))
         check_private_tree(data, "restore over a populated dir")
 

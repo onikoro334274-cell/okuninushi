@@ -135,7 +135,7 @@ pub const NAV_JS: &str = r##"// Okuninushi navigation toggle (GitLab Super Sideb
 })();
 "##;
 
-pub const KEYS_JS: &str = r##"// Okuninushi keyboard shortcuts (Phase 34, Linear/GitHub pattern).
+pub const KEYS_JS: &str = r##"// Okuninushi keyboard shortcuts (Linear/GitHub pattern).
 // Loaded only on signed-in pages, as an external file like nav.js
 // (the CSP allows no inline scripts). The set is deliberately
 // small and navigation-only: no key ever confirms a destructive
@@ -481,7 +481,7 @@ table.attrs tr:hover td{background:none}
 }
 .blankslate p{margin:0}
 .blankslate pre{text-align:left;margin:16px auto 0;max-width:560px}
-/* Project stats strip (Phase 20): the project's headline numbers
+/* Project stats strip: the project's headline numbers
    in one row of blocks, each linking to the list it summarizes
    (GitLab project-overview stats / Redmine summary-box pattern).
    Colors come from the variables only, so themes follow. */
@@ -613,7 +613,7 @@ p.err{
 }
 .badge.st-open{background:#EAE4F8;color:var(--brand);border-color:#C9BCE8}
 .badge.st-closed{background:#E9E9EF;color:#55565F;border-color:#C9C9D4}
-/* CI pipeline/job statuses (Phase 31): the same label shape, with
+/* CI pipeline/job statuses: the same label shape, with
    the state colors drawn from the existing green/red/accent tokens. */
 .badge.ci-success{background:#E2F2E6;color:var(--green);border-color:#A9D6B5}
 .badge.ci-failed{background:#FBE7E3;color:var(--red);border-color:#EFB4A4}
@@ -621,11 +621,11 @@ p.err{
 .badge.ci-pending{background:var(--hover);color:var(--muted)}
 .badge.ci-muted{background:#E9E9EF;color:#55565F;border-color:#C9C9D4}
 .badge.draft{background:#FDEBD3;color:#8A5300;border-color:#EBCB96}
-/* AI worker accounts (Phase 32): marks a name as belonging to an
+/* AI worker accounts: marks a name as belonging to an
    AI user wherever a user record is the actor. Brand-tinted like
    the open-status badge, with a stronger weight to stand out. */
 .badge.ai{background:#EAE4F8;color:var(--brand);border-color:#C9BCE8;font-weight:600}
-/* Notification center (Phase 35): unread rows are tinted with the
+/* Notification center: unread rows are tinted with the
    brand color so they read as "new" at a glance; the open action
    is a button that looks like a link. The per-file diff counts
    reuse the add/del greens and reds. */
@@ -775,7 +775,7 @@ summary.pr-file-head{cursor:pointer}
 }
 .danger-zone h2{border-bottom:none;margin-top:12px}
 
-/* ---------- per-screen patterns (Phase 21) ---------- */
+/* ---------- per-screen patterns ---------- */
 /* Status filter as an underline tab bar (Primer UnderlineNav /
    GitLab tabs): the current state is bold with an accent underline,
    the rest are plain links on a shared baseline rule. */
@@ -789,7 +789,7 @@ summary.pr-file-head{cursor:pointer}
 }
 .tabs a:hover{color:var(--ink)}
 .tabs a.active{color:var(--ink);font-weight:600;border-bottom-color:var(--accent)}
-/* Project section tabs (Phase 25): one tab row shared by every
+/* Project section tabs: one tab row shared by every
    project page, directly under the breadcrumb trail (Primer
    UnderlineNav / Redmine project menu). The row never wraps: on
    narrow screens it scrolls sideways inside its own strip, so
@@ -863,7 +863,7 @@ td.desc-cell{max-width:420px;overflow:hidden;text-overflow:ellipsis;white-space:
   padding:8px 12px;color:#8A5300;
 }
 
-/* ---------- timesheet (Phase 26) ---------- */
+/* ---------- timesheet ---------- */
 /* Day-column colouring in the shape of redmine_work_time's monthly
    table, expressed with the design tokens (translucent tints, so
    themes that redefine the tokens re-tint automatically): Sundays
@@ -920,7 +920,7 @@ table.sheet th.hol.today,table.sheet td.hol.today{
   .filters label{flex:1 1 140px}
   .filters select{flex:1;min-width:0}
 }
-/* Keyboard shortcuts (Phase 34): the row highlight in key-driven
+/* Keyboard shortcuts: the row highlight in key-driven
    lists and the help overlay. Colors come from the design tokens
    only, so themes follow through their variable overrides. */
 table.list tr.kbd-focus{outline:2px solid var(--accent);outline-offset:-2px;

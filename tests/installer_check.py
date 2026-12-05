@@ -292,7 +292,7 @@ def main() -> int:
         check("print-commands shows unit enablement", "systemctl enable" in r.stdout)
         check("print-commands shows runner registration", "create-runner" in r.stdout)
         check("print-commands shows sshd validation", "sshd -t" in r.stdout)
-        check("print-commands notes target reuse (#33)", "target/" in r.stdout)
+        check("print-commands notes target reuse", "target/" in r.stdout)
 
         print("== --dry-run changes nothing ==")
         r = sb.run(["install", "--dry-run"] + install_args)
@@ -353,7 +353,7 @@ def main() -> int:
         check("sshd drop-in Match User git", "Match User git" in dropin)
         check("sshd drop-in AKC user", "AuthorizedKeysCommandUser okuninushi" in dropin)
         ports = read(os.path.join(sb.ssh_dir, "00-okuninushi-ports.conf"))
-        check("ports drop-in keeps 22 and adds 2223 (#36)", "Port 22" in ports and "Port 2223" in ports)
+        check("ports drop-in keeps 22 and adds 2223", "Port 22" in ports and "Port 2223" in ports)
         sudoers = read(os.path.join(sb.sudoers_dir, "okuninushi-git"))
         check("sudoers single rule + env_keep", "NOPASSWD:" in sudoers and "SSH_ORIGINAL_COMMAND" in sudoers)
         check("ssh entry scripts placed",
@@ -381,7 +381,7 @@ def main() -> int:
         check("update kept locales.prev", os.path.isdir(os.path.join(root, "app", "locales.prev")))
         check("update kept themes.prev", os.path.isdir(os.path.join(root, "app", "themes.prev")))
         check("update reports downtime", "downtime" in out)
-        check("update re-checks data mode (#34)", "permission check (#34)" in out)
+        check("update re-checks data mode", "permission check:" in out)
 
         print("== uninstall --dry-run ==")
         r = sb.run(["uninstall", "--dry-run"] + sb.common_args(src1))

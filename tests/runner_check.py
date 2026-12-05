@@ -2,9 +2,9 @@
 """Hayatama runner checks: token handling and shell config.
 
 Covers startup authentication errors (a 401 at startup is one clear line and an
-exit, not an endless poll), token_file and its precedence
-(env > token_file > inline token), and `shell` config parsing
-(the POSIX default stays /bin/sh -c).
+exit, not an endless poll), token_file and the documented
+precedence env > token_file > inline token, and the `shell`
+config parsing (the POSIX default stays /bin/sh -c).
 
 The 401 behaviour is exercised against a stub API in a subprocess;
 the config rules are checked by importing runner.py directly.
@@ -92,14 +92,14 @@ def main() -> int:
 
         # --- shell parsing --------------------------------------
         if os.name == "nt":
-            check("#17 default shell on Windows is cmd /c",
+            check("default shell on Windows is cmd /c",
                   mod.parse_shell(None) == ["cmd", "/c"])
         else:
-            check("#17 default shell stays /bin/sh -c",
+            check("default shell stays /bin/sh -c",
                   mod.parse_shell(None) == ["/bin/sh", "-c"])
-            check("#17 a program name gets -c appended",
+            check("a program name gets -c appended",
                   mod.parse_shell("bash") == ["bash", "-c"])
-        check("#17 an argv list is used as-is",
+        check("an argv list is used as-is",
               mod.parse_shell(["pwsh", "-NoProfile", "-Command"])
               == ["pwsh", "-NoProfile", "-Command"])
 
@@ -118,16 +118,16 @@ def main() -> int:
         saved_env = os.environ.pop("OKUNINUSHI_CI_TOKEN", None)
         try:
             cfg = mod.Config(write_cfg("a.json", token_file=token_file, **base))
-            check("#29 token_file supplies the token (trimmed)",
+            check("token_file supplies the token (trimmed)",
                   cfg.token == GOOD, cfg.token)
             cfg = mod.Config(write_cfg(
                 "b.json", token_file=token_file, token="inline-token", **base))
-            check("#29 token_file wins over the inline token",
+            check("token_file wins over the inline token",
                   cfg.token == GOOD, cfg.token)
             os.environ["OKUNINUSHI_CI_TOKEN"] = "env-token"
             cfg = mod.Config(write_cfg(
                 "c.json", token_file=token_file, token="inline-token", **base))
-            check("#29 the environment wins over token_file",
+            check("the environment wins over token_file",
                   cfg.token == "env-token", cfg.token)
         finally:
             if saved_env is None:
@@ -141,9 +141,9 @@ def main() -> int:
         proc = subprocess.run(
             [sys.executable, RUNNER, bad_cfg],
             capture_output=True, text=True, timeout=30)
-        check("#28 startup 401 exits instead of polling forever",
+        check("startup 401 exits instead of polling forever",
               proc.returncode == 1, f"rc={proc.returncode} out={proc.stdout[-200:]}")
-        check("#28 startup 401 says the token is invalid, in one line",
+        check("startup 401 says the token is invalid, in one line",
               "invalid runner token" in proc.stdout, proc.stdout[-300:])
 
         # And the good token (via token_file) starts polling normally.
@@ -163,7 +163,7 @@ def main() -> int:
                 if proc.poll() is not None:
                     break
                 time.sleep(0.2)
-            check("#29 runner with token_file heartbeats with that token",
+            check("runner with token_file heartbeats with that token",
                   saw and proc.poll() is None,
                   f"saw={saw} rc={proc.poll()}")
         finally:
@@ -196,17 +196,17 @@ def main() -> int:
             prun = make_run(pcfg)
             rc = prun.run_shell(prun.job_env(),
                                 'test "$PRELUDE_MARK" = from-prelude')
-            check("#32 prelude runs before a per-line script entry",
+            check("prelude runs before a per-line script entry",
                   rc == 0, f"rc={rc}")
             rc = prun.run_shell(
                 prun.job_env(),
                 'STEP=one\ntest "$PRELUDE_MARK" = from-prelude')
-            check("#32 prelude also applies to block-scalar entries",
+            check("prelude also applies to block-scalar entries",
                   rc == 0, f"rc={rc}")
             ncfg = mod.Config(write_cfg("noprelude.json", token=GOOD, **base))
             nrun = make_run(ncfg, job_id=9902)
             rc = nrun.run_shell(nrun.job_env(), 'test -z "$PRELUDE_MARK"')
-            check("#32 without a prelude nothing extra is defined",
+            check("without a prelude nothing extra is defined",
                   rc == 0, f"rc={rc}")
 
         os.environ["HAYATAMA_PASSED_VAR"] = "passed-value"
@@ -217,23 +217,23 @@ def main() -> int:
                 pass_env=["HAYATAMA_PASSED_VAR"], **base))
             erun = make_run(ecfg, job_id=9903)
             env = erun.job_env()
-            check("#32 pass_env variables reach the job environment",
+            check("pass_env variables reach the job environment",
                   env.get("HAYATAMA_PASSED_VAR") == "passed-value")
-            check("#32 unlisted variables stay out of the job environment",
+            check("unlisted variables stay out of the job environment",
                   "HAYATAMA_UNLISTED_VAR" not in env)
             dcfg = mod.Config(write_cfg("defaultenv.json", token=GOOD, **base))
             drun = make_run(dcfg, job_id=9904)
             denv = drun.job_env()
-            check("#32 default config keeps the minimal environment",
+            check("default config keeps the minimal environment",
                   "HAYATAMA_PASSED_VAR" not in denv
                   and "HAYATAMA_UNLISTED_VAR" not in denv)
             if os.name != "nt":
                 rc = erun.run_shell(
                     env, 'test "$HAYATAMA_PASSED_VAR" = passed-value')
-                check("#32 pass_env variable is visible to the script",
+                check("pass_env variable is visible to the script",
                       rc == 0, f"rc={rc}")
                 rc = erun.run_shell(env, 'test -z "$HAYATAMA_UNLISTED_VAR"')
-                check("#32 unlisted variable is invisible to the script",
+                check("unlisted variable is invisible to the script",
                       rc == 0, f"rc={rc}")
         finally:
             os.environ.pop("HAYATAMA_PASSED_VAR", None)

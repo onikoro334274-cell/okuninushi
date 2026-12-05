@@ -784,7 +784,7 @@ fn build_router(state: AppState) -> Router {
         .get("/:key/gantt", h(&state, gantt_web::gantt_page))
         .post("/:key/board/wip", h(&state, kanban_web::set_wip_submit))
         .post("/:key/issues/:number/move", h(&state, kanban_web::move_issue_submit))
-        // Tracker / status administration (leftover-features phase).
+        // Tracker / status administration.
         // Definitions are site-global; the page requires the
         // project's admin role. `/:key/workflow` beats `/:key/:repo`
         // by literal-segment count, like the board.

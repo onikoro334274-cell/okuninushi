@@ -851,11 +851,11 @@ def main() -> int:
         with open(pw_path, encoding="utf-8") as fh:
             pw_entries = json.load(fh)
         pw_map = {e["login"]: e["password"] for e in pw_entries}
-        check("#24 initial passwords are aggregated into one file",
+        check("initial passwords are aggregated into one file",
               pw_map == passwords, str(sorted(pw_map)))
         if os.name == "posix":
             mode = os.stat(pw_path).st_mode & 0o777
-            check("#24 the aggregated password list is 0600",
+            check("the aggregated password list is 0600",
                   mode == 0o600, oct(mode))
 
         # A status created BEFORE a tracker (the
@@ -905,7 +905,7 @@ def main() -> int:
         proc = subprocess.run([IMPORTER, export47, data47,
                                "--mapping", mapping47],
                               capture_output=True, text=True)
-        check("#47 workflow export imports cleanly", proc.returncode == 0,
+        check("workflow export imports cleanly", proc.returncode == 0,
               proc.stderr[-400:])
         with open(os.path.join(export47, "import-report.json"),
                   encoding="utf-8") as fh:
@@ -913,25 +913,25 @@ def main() -> int:
         pw47 = {u["login"]: u["password"] for u in report47["users_created"]}
         server47, client47, up47 = boot_server(data47, free_port())
         try:
-            check("#47 server boots on the workflow export", up47)
+            check("server boots on the workflow export", up47)
             status, _ = client47.post_form(
                 "/login", {"login": "carol", "password": pw47["carol"]})
-            check("#47 sign-in works on the workflow export",
+            check("sign-in works on the workflow export",
                   status in (200, 303), f"status {status}")
             wf_action = "/wf/issues/2/update"
             status, body = client47.get("/wf/issues/2")
             options = status_options(body, wf_action)
-            check("#47 the late tracker offers the standard first step",
+            check("the late tracker offers the standard first step",
                   "進行中" in options, str(options))
             form = scrape_form(body, wf_action)
             if form is not None and "進行中" in options:
                 form["status_id"] = options["進行中"]
                 status, _ = client47.post_form(wf_action, form)
-                check("#47 the first step succeeds", status == 303,
+                check("the first step succeeds", status == 303,
                       f"status {status}")
                 status, body = client47.get("/wf/issues/2")
                 options = status_options(body, wf_action)
-                check("#47 status created before the tracker is offered for it",
+                check("status created before the tracker is offered for it",
                       "解決" in options, str(options))
         finally:
             if server47 is not None:

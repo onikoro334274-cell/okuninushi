@@ -276,25 +276,122 @@ sudo ./install.sh uninstall --dry-run  # 何を消すかだけ見る
 ## 10. Windows のランナー
 
 別の機械の Windows にランナーだけを置く場合は
-`hayatama/install-runner.ps1` を使う:
+`hayatama/install-runner.ps1` を使う。1 本で「入れて動く」形に
+なっている。
+
+> **未検証の明記**: このスクリプトは PowerShell の無い環境で
+> 書かれ、静的な精査（構文パーサーでの検証・runner.py との
+> 設定キー照合・DryRun の計画表示の確認）までは済んでいるが、
+> **Windows 実機ではまだ実行検証していない**。最初の実行は
+> テストのつもりで、出力を見ながら行うこと。
+
+### 使い方
 
 ```powershell
 cd <展開した hayatama ディレクトリ>
-.\install-runner.ps1 -ApiBase https://<ホスト> -Projects demo,website -RegisterTask
+.\install-runner.ps1 -ApiBase https://<ホスト> -Projects demo,website -Mode ScheduledTask
 ```
 
-- Python 3 と git の有無を確認する。
-- 対象プロジェクトを必ず聞く（空なら警告）。
-- トークンは token_file（自分だけ読める ACL）に置く。
-- `shell` は pwsh、`prelude` に UTF-8 設定と
-  `$ErrorActionPreference='Stop'`、`pass_env` に引き継ぐ環境変数名
-  （既定 `PYTHONUTF8`）を設定する。
-- 起動前に待ちジョブを確認する（`GET /api/v1/ci/pending`）。
-- 常駐はタスクスケジューラ（ログオン時・窓なし）か手動起動かを
-  選べる（`-RegisterTask` / `-Manual`、無指定なら聞く）。
-- 対象プロジェクトの制限そのものはサーバー側の保持なので、
-  管理画面 `/admin/runners` の設定と一致させること
-  （スクリプトは `runner-scope.txt` に控えを残す）。
+実行ポリシーで止まる場合は、そのセッションだけ緩める:
+
+```powershell
+powershell -ExecutionPolicy Bypass -File .\install-runner.ps1 -ApiBase https://<ホスト> -Projects demo,website -Mode ScheduledTask
+```
+
+主なパラメータ:
+
+| パラメータ | 既定 | 意味 |
+|---|---|---|
+| `-ApiBase` | （必須・無ければ聞く） | Okuninushi の URL |
+| `-Projects` | （必須） | 対象プロジェクトのキー（カンマ区切り）。空だと警告して止まる |
+| `-Mode` | （無ければ聞く） | 常駐の形。`Service` / `ScheduledTask` / `Manual` の 3 択（下記） |
+| `-InstallDir` | `%ProgramData%\okuninushi\hayatama` | 置き場。C ドライブを避けたい場合は変更する |
+| `-TokenFile` | `<InstallDir>\token.txt` | トークンファイルの場所 |
+| `-RunnerName` | コンピュータ名 | 管理画面に出るランナー名 |
+| `-Shell` | pwsh（無ければ powershell） | CI ジョブを実行するシェル |
+| `-PassEnv` | `PYTHONUTF8`, `TMP`, `TEMP`, `PATH` | ジョブへ引き継ぐ環境変数名 |
+| `-DryRun` | — | 何も変えず、やることだけ出す |
+| `-Uninstall` | — | 入れた物を外す（下記） |
+| `-RegisterTask` / `-Manual` | — | 旧スイッチ。`-Mode ScheduledTask` / `-Mode Manual` と等価 |
+
+実行すると次が行われる。
+
+1. Python（3.10 以上。runner.py が使う型注釈の記法に必要）と
+   git の有無を確認する。Python が無ければ入れ方
+   （python.org または `winget install Python.Python.3.12`）を
+   案内して止まる。同梱はしない。
+2. トークンを token_file 方式で置く。既存のファイルがあれば
+   そのまま使い、無ければ 1 回だけ隠し入力で受け取って書く。
+   ファイルは icacls で現在の利用者だけが読める権限にし、
+   トークンの値は画面・ログ・runner.json のどこにも出ない
+   （runner.json の `token` は常に null）。
+3. `runner.json` を書く。`shell` は pwsh（無ければ
+   powershell）、`prelude` に UTF-8 設定と
+   `$ErrorActionPreference = 'Stop'`、`pass_env` に上の既定を
+   設定する。キーは runner.py の実装と一致している。
+4. 待ちジョブを確認する（`GET /api/v1/ci/pending`、
+   ランナートークンで照会）。トークンファイルが既にある場合は
+   導入前にも確認し、起動前にも確認する。0 でなければ警告する
+   （止めはしない）。生成される start-runner.ps1 も起動のたびに
+   同じ確認をする。
+5. 接続を 1 回確かめる（`POST /api/v1/ci/runners/heartbeat`）。
+   401 が返ればトークン違いとして警告し、ランナーは起動しない。
+   成功するとサーバー側で「最後に見た時刻」（last_seen_at）が
+   更新されるので、表示された時刻が管理画面 `/admin/runners` に
+   出ることを目で確認すること（この時刻を読み戻す API は無い
+   ため、確認は heartbeat の成功＋管理画面の目視で行う）。
+6. 選んだ常駐の形で起動する（Manual の場合は起動しない）。
+
+### 対象プロジェクトの導線
+
+対象プロジェクトは必須で、空なら警告して止まる（対象が無い
+ランナーは全プロジェクトのジョブを取りうるため）。
+ただし**制限そのものはサーバー側の保持**であり、正は管理画面
+`/admin/runners` のランナー登録にある「対象プロジェクト」設定
+である。インストーラーからサーバー側の登録を変更する API は
+無いので、登録時（または登録の編集時）に `/admin/runners` で
+同じリストを設定すること。インストーラーは指定されたリストを
+`<InstallDir>\runner-scope.txt` に控えとして残し、画面でも
+この導線を案内する。
+
+### 常駐の形（3 択）
+
+| 形 | 実装 | 制約 |
+|---|---|---|
+| `Service` | Windows サービス。外部のサービス化ツールには頼らず、インストーラーが小さな C# のサービスホストを生成し、Windows 付属の .NET Framework コンパイラ（csc.exe）でビルドして登録する。ホストは runner.py を窓なしの子プロセスとして起動し、PID を runner.pid に記録し、停止時にそのプロセス木だけを `taskkill /T` で止める | 管理者権限が必要。csc.exe が無い機械では使えない（その場合は他の 2 択を案内して止まる）。サービスは LocalSystem で動くため、トークンファイルの ACL には SYSTEM の読み取りも追加される（他の 2 択では現在の利用者のみ）。サービスの環境はシステムのものになる |
+| `ScheduledTask` | ログオン時のタスクスケジューラ。窓を出さない起動（VBScript ランチャー経由で start-runner.ps1 を隠し実行）で、タスク自体も非表示設定 | ログオン中だけ動く（ログオフすると止まる） |
+| `Manual` | 常駐しない。start-runner.ps1 / stop-runner.ps1 / run-hidden.vbs だけを置く | CI を走らせる間だけ手で起動する。他プロジェクトのジョブを取りたくない運用はこちら |
+
+窓を出さないための扱いは共通で、ランナー本体は pythonw.exe
+（無ければ隠しウィンドウでの起動）で立ち上げ、起動した
+プロセスの PID を runner.pid に記録する。停止は
+stop-runner.ps1 が PID を読み、コマンドラインが runner.py で
+あることを確かめてから、そのプロセス木だけを `taskkill /T /F`
+で止める（他の Python プロセスは巻き込まない）。サービス形の
+停止は `Stop-Service -Name OkuninushiHayatamaRunner`。
+
+### 削除（uninstall）
+
+```powershell
+.\install-runner.ps1 -Uninstall
+# または導入先に置かれる uninstall-runner.ps1
+```
+
+サービス・タスクスケジューラ・記録済みプロセスを止めて外し、
+置いたファイルと作業ディレクトリを消す。トークンファイルは
+残すか消すかを聞く（`-DeleteTokenFile` / `-KeepTokenFile` で
+事前に決めることもできる）。サーバー側のランナー登録は残る
+ので、不要なら `/admin/runners` で削除すること。
+
+### 冪等と DryRun
+
+- 2 回流しても同じ結果になる（既存のトークンファイルは保持し、
+  設定ファイルは同じ内容で書き直され、タスク／サービスは
+  同じ定義で登録し直される）。
+- `-DryRun` はファイル・サービス・タスクを一切変えず、
+  runner.json の内容を含む計画だけを出す。接続の確かめ
+  （heartbeat）はサーバー側の時刻を更新するので DryRun では
+  行わない。
 
 ## 11. テスト（systemd の無い環境での検証）
 
