@@ -1266,6 +1266,120 @@ pub async fn create_time_entry(state: AppState, req: Request) -> Response {
     }
 }
 
+/// Load a time entry (route param `id`) together with its project
+/// and the caller's role, following the same existence-hiding rule
+/// as the other loaders: an unknown id, a missing issue or project,
+/// and a caller who is not a project member all answer with the
+/// same 404. Only the entry owner or a project admin may change an
+/// entry, mirroring the web UI's rule for editing entries.
+fn load_time_entry_for_user(
+    state: &AppState,
+    req: &Request,
+) -> Result<(User, db::Project, String, db::TimeEntry), Response> {
+    let user = api_user(state, req)?;
+    let id: i64 = match req.param("id").unwrap_or("").parse() {
+        Ok(v) => v,
+        Err(_) => return Err(not_found_or_not_member("time entry")),
+    };
+    let conn = state.db.lock().map_err(|_| api_err(500, "db error"))?;
+    let entry = db::time_entry_by_id(&conn, id)
+        .map_err(|_| api_err(500, "db error"))?
+        .ok_or_else(|| not_found_or_not_member("time entry"))?;
+    let issue = db::issue_by_id(&conn, entry.issue_id)
+        .map_err(|_| api_err(500, "db error"))?
+        .ok_or_else(|| not_found_or_not_member("time entry"))?;
+    let project = db::project_by_id(&conn, issue.project_id)
+        .map_err(|_| api_err(500, "db error"))?
+        .ok_or_else(|| not_found_or_not_member("time entry"))?;
+    let role = match db::member_role(&conn, project.id, &user)
+        .map_err(|_| api_err(500, "db error"))?
+    {
+        Some(r) => r,
+        None => {
+            log_not_member(&user, &project);
+            return Err(not_found_or_not_member("time entry"));
+        }
+    };
+    if entry.user_id != user.id && role != "admin" {
+        return Err(api_err(
+            403,
+            "only the entry owner or a project admin can change time entries",
+        ));
+    }
+    Ok((user, project, role, entry))
+}
+
+pub async fn delete_time_entry(state: AppState, req: Request) -> Response {
+    let (_user, _project, _role, entry) = match load_time_entry_for_user(&state, &req) {
+        Ok(v) => v,
+        Err(r) => return r,
+    };
+    let conn = state.db.lock().unwrap();
+    let body = time_entry_json(&conn, &entry);
+    match db::delete_time_entry(&conn, entry.id) {
+        Ok(()) => api_json(200, body),
+        Err(_) => api_err(500, "db error"),
+    }
+}
+
+pub async fn patch_time_entry(state: AppState, req: Request) -> Response {
+    let (_user, project, _role, entry) = match load_time_entry_for_user(&state, &req) {
+        Ok(v) => v,
+        Err(r) => return r,
+    };
+    let body = String::from_utf8_lossy(req.body()).to_string();
+    let map = match parse_object(&body) {
+        Some(m) => m,
+        None => return api_err(400, "invalid JSON body"),
+    };
+    let conn = state.db.lock().unwrap();
+    let mut updated = entry.clone();
+    // Only hours, activity and comment may change here; any other
+    // key in the body (spent_on included) is ignored.
+    if map.contains_key("hours") {
+        match get_f64(&map, "hours") {
+            Some(h) if valid_hours(h) => updated.hours = h,
+            _ => return api_err(400, "hours must be a positive multiple of 0.25"),
+        }
+    }
+    if map.contains_key("activity") {
+        let activity = match get_str(&map, "activity") {
+            Some(a) => a,
+            None => {
+                let allowed = db::project_time_activities(&conn, project.id)
+                    .unwrap_or_default()
+                    .join("/");
+                return api_err(400, &format!("activity must be one of {allowed}"));
+            }
+        };
+        match db::valid_time_activity(&conn, project.id, &activity) {
+            Ok(true) => updated.activity = activity,
+            Ok(false) => {
+                let allowed = db::project_time_activities(&conn, project.id)
+                    .unwrap_or_default()
+                    .join("/");
+                return api_err(400, &format!("activity must be one of {allowed}"));
+            }
+            Err(_) => return api_err(500, "db error"),
+        }
+    }
+    if map.contains_key("comment") {
+        if let Some(c) = get_str(&map, "comment") {
+            updated.comment = c;
+        } else if is_null(&map, "comment") {
+            updated.comment = String::new();
+        }
+    }
+    if db::update_time_entry(&conn, &updated).is_err() {
+        return api_err(500, "db error");
+    }
+    match db::time_entry_by_id(&conn, entry.id) {
+        Ok(Some(fresh)) => api_json(200, time_entry_json(&conn, &fresh)),
+        Ok(None) => api_json(200, time_entry_json(&conn, &updated)),
+        Err(_) => api_err(500, "db error"),
+    }
+}
+
 // ---------- issue comments & project repositories ----------
 //
 // Small additions the AI worker's loop needs: post a progress comment

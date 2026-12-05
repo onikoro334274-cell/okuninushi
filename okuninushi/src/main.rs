@@ -477,6 +477,20 @@ fn build_router(state: AppState) -> Router {
                 async move { api::create_time_entry(s, req).await }
             }
         })
+        .route("DELETE", "/api/v1/time_entries/:id", RouteOpts::default(), {
+            let s = state.clone();
+            move |req: Request| {
+                let s = s.clone();
+                async move { api::delete_time_entry(s, req).await }
+            }
+        })
+        .route("PATCH", "/api/v1/time_entries/:id", RouteOpts::default(), {
+            let s = state.clone();
+            move |req: Request| {
+                let s = s.clone();
+                async move { api::patch_time_entry(s, req).await }
+            }
+        })
         // Issue comments, project repositories, pull requests
         // (the surface the Python AI worker uses).
         .route("POST", "/api/v1/issues/:id/comments", RouteOpts::default(), {

@@ -131,6 +131,27 @@ IDでチケットを1件取得します（ノート・工数の要約を含み�
 | `activity` | 任意 | 活動名。定義済みの活動のみ（`400 activity must be one of ...`） |
 | `comment` | 任意 | メモ |
 
+### DELETE /api/v1/time_entries/:id
+
+工数を削除します。削除できるのは本人の工数か、プロジェクトの
+`admin` ロールのメンバーのみです。成功時は `200` で削除した
+エントリを返します。プロジェクトのメンバーだが権限のない場合は
+`403`、プロジェクトのメンバーでない場合と存在しない `id` の
+場合は `404` になります。
+
+### PATCH /api/v1/time_entries/:id
+
+工数を修正します。変更できるのは `hours`・`activity`・`comment`
+のみで、他のキーは無視されます。成功時は `200` で更新後の
+エントリを返します。権限と `403` / `404` の扱いは DELETE と
+同じです。
+
+| キー | 値の範囲・備考 |
+|---|---|
+| `hours` | **正の数で 0.25 の倍数**（`400 hours must be a positive multiple of 0.25`） |
+| `activity` | プロジェクトで有効な活動名のみ（`400 activity must be one of ...`） |
+| `comment` | メモ |
+
 ## プルリクエスト
 
 ### GET /api/v1/projects/:key/repos
