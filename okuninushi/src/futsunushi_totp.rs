@@ -183,7 +183,7 @@ pub fn totp_at(secret_b32: &str, at_unix: i64) -> Option<String> {
 }
 
 /// Verify a user-entered code against the previous, current and
-/// next step (±1 step of clock skew, per the TOTP spec).
+/// next step (±1 step of clock skew allowed).
 pub fn verify_code(secret_b32: &str, code: &str, at_unix: i64) -> bool {
     let code = code.trim();
     if code.len() != 6 || !code.bytes().all(|b| b.is_ascii_digit()) {

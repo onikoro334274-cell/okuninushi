@@ -9,13 +9,30 @@
 現行形式への移行完了を確認したうえで v2.25 で外した（詳細は v2.25 のエントリ）。旧形式のままの
 データは現行版では読めない。
 
+## v2.31 — 2026-12-05（内部表記の除去の残り・Windows ランナーの窓なし起動・pass_env の PATH の扱い）
+
+docs/install.md・CHANGELOG・DESIGN・locales・Rust コードの
+コメント・Cargo.toml などに残っていた内部向けの表記を外した
+（挙動は無変更）。`hayatama/install-runner.ps1` の窓なし起動を
+改善した：ランナー本体のインタプリタは実体の `pythonw.exe`
+だけを採用し、窓を出さない起動経路を `wscript.exe` →
+`run-hidden.vbs` へそろえ、実体の `pythonw.exe` が無い場合は
+`CreateNoWindow` で起動する。Windows 実機での実行は未検証で、
+その旨はスクリプトと docs/install.md に明記している。
+`pass_env` の PATH の扱いは、ランナーを起動した環境の PATH
+全体をそのままジョブへ引き継ぐ形に統一した（runner.py の
+実装は従来からこの形で、コードの挙動は無変更。docs/install.md
+とインストーラーのコメントの記述を実装に合わせた）。
+機能・DB スキーマ・ディスク形式は無変更。
+設計は DESIGN.md 5.31 節を参照。
+
 ## v2.30 — 2026-12-05（内部表記の除去・install.sh 実地検証・Windows ランナーインストーラー）
 
-公開版 v2.29 への実地指摘を取り込んだ。利用者に出る文字列・
-コメント・メタデータに残っていた内部の通し番号と開発段階の
-参照を、install.sh・install-runner.ps1・run_all.sh の表示名・
-Cargo.toml の description・配信CSSや各所のコメント・テスト群
-から外した（挙動は無変更、テスト期待値は追随）。
+利用者に出る文字列・コメント・メタデータに残っていた
+内部向けの番号参照を、install.sh・install-runner.ps1・
+run_all.sh の表示名・Cargo.toml の description・配信CSSや
+各所のコメント・テスト群から外した（挙動は無変更、
+テスト期待値は追随）。
 mikazuchi の `cargo test`（9件）が合格を確認。
 install.sh は x86_64 の Debian 13 で隔離した条件で
 install→再実行（冪等）→--dry-run（無変更）→--with-ssh-git

@@ -871,7 +871,7 @@ fn seed_workflow(conn: &Connection) -> Result<()> {
 /// auth resolution points (web session, API token, git transport)
 /// call this right after resolving the user, while holding the
 /// app-wide connection mutex; the mark is read when each mutation's
-/// journal entry is created. See DESIGN.md (performance notes) for
+/// journal entry is created. See DESIGN.md for
 /// the exactness limits of the marking.
 pub fn set_journal_actor(conn: &Connection, user: &User) {
     conn.db.set_journal_ai(user.is_ai);
@@ -1046,8 +1046,8 @@ pub fn user_count(conn: &Connection) -> Result<i64> {
 //
 // The active/disabled flag lives in its own table (the
 // `user_totp` pattern) instead of a new column on `users`: a
-// missing row means "active", so databases created before this
-// feature read as all-active with no data conversion, and older
+// missing row means "active", so databases created earlier
+// read as all-active with no data conversion, and older
 // binaries simply ignore the table.
 
 /// Whether an account may sign in. No `user_state` row = active.

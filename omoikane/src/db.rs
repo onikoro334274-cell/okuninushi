@@ -15,19 +15,19 @@
 //!                                                      so rowids are never
 //!                                                      reused after the
 //!                                                      highest row is deleted)
-//!   6 = CreateIndex { table, column }                 (indexes)
-//!   7 = DropIndex   { table, column }                 (indexes)
-//!   8 = AddForeignKey { table, column, ref_table, ref_column } (foreign keys)
+//!   6 = CreateIndex { table, column }
+//!   7 = DropIndex   { table, column }
+//!   8 = AddForeignKey { table, column, ref_table, ref_column }
 //!   9 = Patch       { table, rowid, [(col_idx, value)], Option<attrs> }
 //!                                                     (partial update)
 //!  10 = Journal     { seq, ts_micros, table, rowid, op, before, after
 //!                      [, flags] }   (change journal; the
 //!                      trailing flags byte is present in files
-//!                      written by newer versions — bit 0
+//!                      written since the flags byte was added — bit 0
 //!                      marks a change made by an AI actor — and
 //!                      defaults to 0 when absent)
-//!  11 = BatchBegin  { batch_id }     (atomic batches)
-//!  12 = BatchCommit { batch_id }     (atomic batches)
+//!  11 = BatchBegin  { batch_id }
+//!  12 = BatchCommit { batch_id }
 //!
 //! Every mutation (tags 2/3/4/9) is written together with its Journal
 //! record in a single append + fsync, so the journal can never diverge
@@ -158,8 +158,8 @@ pub enum JournalOp {
 /// `after` is `None` for deletes). Entries have a global, monotonically
 /// increasing `seq` (starting at 1) and a wall-clock timestamp.
 /// `ai` marks changes made by an AI actor (see
-/// [`Db::set_journal_ai`]); entries written by older versions
-/// have no marker and read back as `false`.
+/// [`Db::set_journal_ai`]); entries written before the flags byte
+/// was added have no marker and read back as `false`.
 #[derive(Clone, Debug, PartialEq)]
 pub struct JournalEntry {
     pub seq: u64,
@@ -2624,14 +2624,14 @@ fn encode_journal_into(w: &mut Writer, e: &JournalEntry) {
     });
     write_opt_row(w, e.before.as_ref());
     write_opt_row(w, e.after.as_ref());
-    // Trailing flags byte (added later). Readers that predate
+    // Trailing flags byte. Readers that predate
     // it stop after the rows; newer readers treat a missing byte as 0.
     w.u8(if e.ai { JOURNAL_FLAG_AI } else { 0 });
 }
 
 /// Decode one journal entry (the record tag is already consumed).
-/// The trailing flags byte is optional so payloads written by older
-/// versions still decode (as `ai = false`).
+/// The trailing flags byte is optional so payloads written before
+/// the flags byte was added still decode (as `ai = false`).
 fn read_journal_entry(r: &mut Reader) -> Result<JournalEntry> {
     let seq = r.u64()?;
     let ts_micros = r.i64()?;

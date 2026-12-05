@@ -1,4 +1,4 @@
-//! Batch / journal-retention integration tests: atomic batch writes
+//! Performance integration tests: atomic batch writes
 //! (including replay of complete / incomplete batches), SQL
 //! multi-row atomicity, journal segment archival + retention, the
 //! AI-actor journal mark, the inverted-index full-text search, and

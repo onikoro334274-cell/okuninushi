@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Okuninushi / Omoikane command-line backup & restore checks.
 
-Covers the GitLab-style backup CLI:
+Covers the GitLab-style backup & restore CLI:
 
   * `okuninushi backup create / list / verify / restore`
     - seed a real instance, stop it, take a backup archive

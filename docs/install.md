@@ -6,8 +6,8 @@ Okuninushi を Debian 系・systemd の機械へ導入・更新・削除する�
 読んで実行できる手順書として書く。コマンドはすべてコピーして
 そのまま使える形にする（`<...>` の部分だけ環境に合わせて置き換える）。
 
-`update.sh` は SSH 越しの 1 コマンド更新スクリプトとして別に残してある。
-本番相当の機械では使わず、こちらを使うこと。
+`update.sh` は、SSH 経由でアプリディレクトリ内のバイナリを差し替える従来配置（systemd を使わず直接起動する形）専用の更新スクリプトとして別に残してある。
+install.sh で導入した配置（systemd）では使わず、こちらを使うこと。
 
 ## 1. 前提
 
@@ -229,7 +229,7 @@ LAN CIDR と tailscale0 からだけ許可する。利用者は
 sudo ./install.sh update --source-dir <新しい配布物> --yes
 ```
 
-update.sh の手順を、systemd・パス・
+update.sh の更新手順を、systemd・パス・
 ユニット名・ポートをインストーラーの状態ファイル
 （`<root>/installer-state/state.env`）と引数から読む形に一般化
 したもの:
@@ -282,7 +282,12 @@ sudo ./install.sh uninstall --dry-run  # 何を消すかだけ見る
 > **未検証の明記**: このスクリプトは PowerShell の無い環境で
 > 書かれ、静的な精査（構文パーサーでの検証・runner.py との
 > 設定キー照合・DryRun の計画表示の確認）までは済んでいるが、
-> **Windows 実機ではまだ実行検証していない**。最初の実行は
+> **Windows 実機ではまだ実行検証していない**。窓が出ないこと
+> （`wscript.exe` / `run-hidden.vbs` 経由の起動・
+> `CreateNoWindow`・実体の `pythonw.exe` の選択）についても、
+> Linux 上の PowerShell パーサーでの構文確認とシム環境での
+> `-DryRun` 計画表示の確認までで、**Windows 実機で窓が
+> 1 つも出ないことの最終確認は未検証**である。最初の実行は
 > テストのつもりで、出力を見ながら行うこと。
 
 ### 使い方
@@ -309,7 +314,7 @@ powershell -ExecutionPolicy Bypass -File .\install-runner.ps1 -ApiBase https://<
 | `-TokenFile` | `<InstallDir>\token.txt` | トークンファイルの場所 |
 | `-RunnerName` | コンピュータ名 | 管理画面に出るランナー名 |
 | `-Shell` | pwsh（無ければ powershell） | CI ジョブを実行するシェル |
-| `-PassEnv` | `PYTHONUTF8`, `TMP`, `TEMP`, `PATH` | ジョブへ引き継ぐ環境変数名 |
+| `-PassEnv` | `PYTHONUTF8`, `TMP`, `TEMP`, `PATH` | ジョブへ引き継ぐ環境変数名（いずれも値全体を引き継ぐ。PATH も全体をそのまま引き継ぐ） |
 | `-DryRun` | — | 何も変えず、やることだけ出す |
 | `-Uninstall` | — | 入れた物を外す（下記） |
 | `-RegisterTask` / `-Manual` | — | 旧スイッチ。`-Mode ScheduledTask` / `-Mode Manual` と等価 |
@@ -329,6 +334,12 @@ powershell -ExecutionPolicy Bypass -File .\install-runner.ps1 -ApiBase https://<
    powershell）、`prelude` に UTF-8 設定と
    `$ErrorActionPreference = 'Stop'`、`pass_env` に上の既定を
    設定する。キーは runner.py の実装と一致している。
+   PATH の扱いは引き継ぎ方式で統一されている：runner.py は
+   ジョブの基本環境に PATH を含め、ランナーを起動した環境の
+   PATH 全体をそのままジョブへ引き継ぐ。`pass_env` に PATH を
+   挙げた場合も、引き継がれるのは PATH の値全体であり、
+   追加分だけを引き継ぐ方式ではない（他の `pass_env` 変数も
+   同様に値全体を引き継ぐ）。
 4. 待ちジョブを確認する（`GET /api/v1/ci/pending`、
    ランナートークンで照会）。トークンファイルが既にある場合は
    導入前にも確認し、起動前にも確認する。0 でなければ警告する
@@ -359,16 +370,30 @@ powershell -ExecutionPolicy Bypass -File .\install-runner.ps1 -ApiBase https://<
 | 形 | 実装 | 制約 |
 |---|---|---|
 | `Service` | Windows サービス。外部のサービス化ツールには頼らず、インストーラーが小さな C# のサービスホストを生成し、Windows 付属の .NET Framework コンパイラ（csc.exe）でビルドして登録する。ホストは runner.py を窓なしの子プロセスとして起動し、PID を runner.pid に記録し、停止時にそのプロセス木だけを `taskkill /T` で止める | 管理者権限が必要。csc.exe が無い機械では使えない（その場合は他の 2 択を案内して止まる）。サービスは LocalSystem で動くため、トークンファイルの ACL には SYSTEM の読み取りも追加される（他の 2 択では現在の利用者のみ）。サービスの環境はシステムのものになる |
-| `ScheduledTask` | ログオン時のタスクスケジューラ。窓を出さない起動（VBScript ランチャー経由で start-runner.ps1 を隠し実行）で、タスク自体も非表示設定 | ログオン中だけ動く（ログオフすると止まる） |
-| `Manual` | 常駐しない。start-runner.ps1 / stop-runner.ps1 / run-hidden.vbs だけを置く | CI を走らせる間だけ手で起動する。他プロジェクトのジョブを取りたくない運用はこちら |
+| `ScheduledTask` | ログオン時のタスクスケジューラ。窓を出さない起動は `wscript.exe` で `run-hidden.vbs` を呼び、`WScript.Shell` の `Run`（ウィンドウスタイル 0）経由で start-runner.ps1 を実行する形に統一し、タスク自体も非表示設定。`-WindowStyle Hidden` には頼らない | ログオン中だけ動く（ログオフすると止まる） |
+| `Manual` | 常駐しない。start-runner.ps1 / stop-runner.ps1 / run-hidden.vbs だけを置く。窓なし起動は ScheduledTask と同じ `wscript.exe` / `run-hidden.vbs` 経路（`run-hidden.vbs` のダブルクリックでも同じ） | CI を走らせる間だけ手で起動する。他プロジェクトのジョブを取りたくない運用はこちら |
 
-窓を出さないための扱いは共通で、ランナー本体は pythonw.exe
-（無ければ隠しウィンドウでの起動）で立ち上げ、起動した
-プロセスの PID を runner.pid に記録する。停止は
+窓を出さないための扱いは共通で、`-WindowStyle Hidden` には
+頼らない（既定の端末が Windows Terminal の環境では、それでも
+窓が出る場合があるため）。手動起動とタスクスケジューラは
+どちらも `wscript.exe` → `run-hidden.vbs`
+（`WScript.Shell` の `Run`、ウィンドウスタイル 0）→
+start-runner.ps1 という 1 本の経路で起動する。ランナー本体は
+窓なしインタプリタとして実体の `pythonw.exe`（拡張子が
+`.exe` のもの）だけを採用して立ち上げる。pyenv の shim の
+ような `pythonw.bat` は `cmd.exe` 経由で窓が出うるため採用
+しない。実体の `pythonw.exe` が無い場合は、start-runner.ps1
+（サービス形ではサービスホスト）が
+`ProcessStartInfo` の `CreateNoWindow = true`
+（`CREATE_NO_WINDOW`）で起動する。サービスホストの
+`CreateNoWindow` は従来どおりである。起動したプロセスの
+PID を runner.pid に記録する。停止は
 stop-runner.ps1 が PID を読み、コマンドラインが runner.py で
 あることを確かめてから、そのプロセス木だけを `taskkill /T /F`
 で止める（他の Python プロセスは巻き込まない）。サービス形の
 停止は `Stop-Service -Name OkuninushiHayatamaRunner`。
+なお、Windows 実機で窓が 1 つも出ないことの最終確認は
+未検証である（上の「未検証の明記」を参照）。
 
 ### 削除（uninstall）
 

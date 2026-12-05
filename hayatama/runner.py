@@ -581,7 +581,8 @@ class JobRun:
         """The environment for checkout and script children.
 
         Minimal by default: PATH/HOME/LANG/TERM (plus the Windows
-        essentials on Windows) and the job spec's own env. The
+        essentials on Windows) and the job spec's own env. PATH is
+        always inherited as a whole from the runner process. The
         `pass_env` config additionally inherits the named
         variables from the runner process — and only those; with
         no `pass_env` configured the behaviour is exactly the

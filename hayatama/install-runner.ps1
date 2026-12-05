@@ -23,7 +23,10 @@
       * Configures the PowerShell shell (pwsh when present, else
         Windows PowerShell) with a UTF-8 prelude that also sets
         $ErrorActionPreference = 'Stop', and a pass_env default of
-        PYTHONUTF8, TMP, TEMP and PATH.
+        PYTHONUTF8, TMP, TEMP and PATH. Every pass_env entry is
+        inherited as a whole value; in particular PATH is passed to
+        jobs as the full PATH of the environment the runner was
+        started in, never as additions only.
       * Checks the number of waiting jobs (GET /api/v1/ci/pending)
         before installing (when a token file already exists),
         again before starting the runner, and inside the generated
@@ -46,15 +49,24 @@
                           and the service account's environment is
                           the system one.
           ScheduledTask - a logon scheduled task that starts the
-                          runner hidden (via a VBScript launcher,
-                          so no window appears).
+                          runner with no window via wscript.exe and
+                          run-hidden.vbs (WScript.Shell Run with
+                          window style 0). It does not rely on
+                          -WindowStyle Hidden, which can still show
+                          a window when the default terminal is
+                          Windows Terminal.
           Manual        - no resident registration. Only the
                           start/stop scripts are placed; start the
                           runner when CI should run and stop it
-                          afterwards. The runner itself is started
-                          without a window and its PID is recorded
-                          in runner.pid; stop-runner.ps1 kills only
-                          that process tree (taskkill /T by PID).
+                          afterwards. The windowless start is the
+                          same wscript.exe / run-hidden.vbs path as
+                          ScheduledTask (double-click
+                          run-hidden.vbs); start-runner.ps1 itself
+                          launches the runner via CreateNoWindow
+                          (pythonw.exe when available) and records
+                          its PID in runner.pid; stop-runner.ps1
+                          kills only that process tree
+                          (taskkill /T by PID).
       * -Uninstall removes what was installed and asks whether the
         token file should be kept or deleted.
       * -DryRun prints everything that would happen and changes
@@ -65,7 +77,11 @@
     NOTE: This script was written and statically reviewed on a
     machine without PowerShell, so it has NOT been run on a real
     Windows machine yet. Treat the first run on Windows as a test
-    run and check the output carefully.
+    run and check the output carefully. The windowless launch
+    path (wscript.exe / run-hidden.vbs, CreateNoWindow and the
+    pythonw.exe selection) has likewise NOT been verified on a
+    real Windows machine yet; only the parser check and the
+    -DryRun plan in a shim environment on Linux were checked.
 
 .PARAMETER ApiBase
     Base URL of the Okuninushi instance, e.g.
@@ -152,6 +168,87 @@ function Write-Plan([string]$Text) {
 function Find-CommandPath([string]$Name) {
     $cmd = Get-Command $Name -ErrorAction SilentlyContinue
     if ($cmd) { return $cmd.Source }
+    return $null
+}
+
+function Find-WindowlessPython([string]$PythonExe, [string]$PythonPrefix) {
+    # Only a real .exe counts as a windowless interpreter. Batch
+    # shims such as pyenv's pythonw.bat still run through cmd.exe
+    # and can flash a window, so they are never adopted here even
+    # when they are the first 'pythonw' found on PATH. The search
+    # order is: pythonw.exe (or pyw.exe for the py launcher) next
+    # to the Python executable, then pythonw.exe / pyw.exe in the
+    # PATH directories, then any Get-Command hit whose extension
+    # is .exe. Skipped batch shims are reported so a -DryRun plan
+    # shows that a .bat was seen but not chosen.
+    $names = @('pythonw.exe')
+    if ($PythonPrefix) { $names = @('pyw.exe', 'pythonw.exe') }
+    $skipped = @()
+
+    # 1) Next to the Python executable itself (a real install
+    #    directory holds python.exe and pythonw.exe side by side;
+    #    a shim directory holds only .bat files and is skipped).
+    $pythonDir = $null
+    if ($PythonExe) {
+        try { $pythonDir = Split-Path $PythonExe } catch { $pythonDir = $null }
+    }
+    if ($pythonDir) {
+        foreach ($name in $names) {
+            $candidate = Join-Path $pythonDir $name
+            if (Test-Path $candidate) { return $candidate }
+        }
+        foreach ($shimName in @('pythonw.bat', 'pythonw.cmd', 'pyw.bat', 'pyw.cmd')) {
+            $shim = Join-Path $pythonDir $shimName
+            if (Test-Path $shim) { $skipped += $shim }
+        }
+    }
+
+    # 2) PATH directories, looking for the exact .exe file name
+    #    so a pythonw.bat in an earlier directory cannot shadow
+    #    a real pythonw.exe in a later one.
+    $pathDirs = @()
+    if ($env:PATH) { $pathDirs = $env:PATH -split [IO.Path]::PathSeparator }
+    foreach ($dir in $pathDirs) {
+        if (-not $dir) { continue }
+        foreach ($name in $names) {
+            $candidate = Join-Path $dir $name
+            if (Test-Path $candidate) {
+                if ($skipped.Count -gt 0) {
+                    Write-Host "Ignoring batch shim(s) as windowless interpreter (not .exe): $($skipped -join ', ')"
+                }
+                return $candidate
+            }
+        }
+        foreach ($shimName in @('pythonw.bat', 'pythonw.cmd', 'pyw.bat', 'pyw.cmd')) {
+            $shim = Join-Path $dir $shimName
+            if ((Test-Path $shim) -and ($skipped -notcontains $shim)) { $skipped += $shim }
+        }
+    }
+
+    # 3) Get-Command fallback, filtered to .exe only. Get-Command
+    #    without -All returns the first hit, which is exactly how
+    #    a pyenv pythonw.bat used to be picked up, so every hit
+    #    is checked by extension here.
+    foreach ($baseName in @('pythonw', 'pyw')) {
+        $all = @(Get-Command $baseName -All -ErrorAction SilentlyContinue)
+        foreach ($hit in $all) {
+            $src = $null
+            try { $src = $hit.Source } catch { $src = $null }
+            if (-not $src) { continue }
+            if ([IO.Path]::GetExtension($src) -ieq '.exe') {
+                if ($skipped.Count -gt 0) {
+                    Write-Host "Ignoring batch shim(s) as windowless interpreter (not .exe): $($skipped -join ', ')"
+                }
+                return $src
+            } elseif ($skipped -notcontains $src) {
+                $skipped += $src
+            }
+        }
+    }
+
+    if ($skipped.Count -gt 0) {
+        Write-Host "Ignoring batch shim(s) as windowless interpreter (not .exe): $($skipped -join ', ')"
+    }
     return $null
 }
 
@@ -378,7 +475,12 @@ function ConvertTo-CSharpString([string]$Value) {
 
 function Write-StartScript([string]$Dir, [string]$LaunchExe, [string]$LaunchPrefix, [string]$TokenPath) {
     # start-runner.ps1: pending-jobs check, then start runner.py
-    # without a window and record its PID in runner.pid.
+    # without a window and record its PID in runner.pid. The
+    # child is launched with CreateNoWindow (ProcessStartInfo),
+    # not Start-Process -WindowStyle Hidden, and this script
+    # itself is normally started hidden via run-hidden.vbs
+    # (wscript.exe) -- the same path for ScheduledTask and for
+    # manual starts.
     $content = @'
 $ErrorActionPreference = 'Stop'
 $installDir = '__DIR__'
@@ -420,13 +522,27 @@ $env:PYTHONUTF8 = '1'
 $argString = ''
 if ($pythonPrefix) { $argString += $pythonPrefix + ' ' }
 $argString += '"' + $runnerPy + '" "' + $config + '"'
-$proc = Start-Process -FilePath $pythonExe -ArgumentList $argString -WorkingDirectory $installDir -WindowStyle Hidden -PassThru
+# Launch with CREATE_NO_WINDOW via ProcessStartInfo. The
+# hidden-window style of Start-Process is not used: it can
+# still flash a window when the default terminal is Windows
+# Terminal. When $pythonExe is pythonw.exe the process is
+# windowless by itself; CreateNoWindow covers the python.exe
+# fallback as well. This script itself is normally started
+# hidden via run-hidden.vbs (wscript.exe), the same windowless
+# path the scheduled task uses.
+$psi = New-Object System.Diagnostics.ProcessStartInfo
+$psi.FileName = $pythonExe
+$psi.Arguments = $argString
+$psi.WorkingDirectory = $installDir
+$psi.UseShellExecute = $false
+$psi.CreateNoWindow = $true
+$proc = [System.Diagnostics.Process]::Start($psi)
 Set-Content -Path $pidFile -Value $proc.Id -Encoding ascii
 Write-Host "Runner started (PID $($proc.Id)). Stop it with stop-runner.ps1 in the same directory."
 '@
     $content = $content.Replace('__DIR__', $Dir).Replace('__EXE__', $LaunchExe).Replace('__PREFIX__', $LaunchPrefix).Replace('__TOKEN__', $TokenPath).Replace('__API__', $ApiBase)
     $path = Join-Path $Dir 'start-runner.ps1'
-    if (Test-DryRun) { Write-Plan "Would write $path" }
+    if (Test-DryRun) { Write-Plan "Would write $path (launches $LaunchExe with CreateNoWindow = true; no -WindowStyle Hidden; normally started via wscript.exe / run-hidden.vbs)" }
     else { [IO.File]::WriteAllText($path, $content, (New-Object Text.UTF8Encoding $false)); Write-Host "Wrote $path" }
 }
 
@@ -467,16 +583,21 @@ Write-Host "Runner process tree (PID $runnerPid) stopped. No other Python proces
 
 function Write-HiddenLauncher([string]$Dir) {
     # run-hidden.vbs: starts start-runner.ps1 with no window at
-    # all (WScript.Shell Run with window style 0). Used by the
-    # scheduled task and available for manual double-click starts.
+    # all (WScript.Shell Run with window style 0). This is the
+    # single windowless launch path for both the scheduled task
+    # (wscript.exe run-hidden.vbs) and manual starts
+    # (double-click run-hidden.vbs). The hiding is done solely
+    # by the Run window style 0 here; the command line does NOT
+    # use -WindowStyle Hidden, which can still show a window
+    # when the default terminal is Windows Terminal.
     $startPs1 = Join-Path $Dir 'start-runner.ps1'
     $lines = @(
         'Set sh = CreateObject("WScript.Shell")',
-        ('cmd = "powershell.exe -NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File ""' + $startPs1 + '"""'),
+        ('cmd = "powershell.exe -NoProfile -ExecutionPolicy Bypass -File ""' + $startPs1 + '"""'),
         'sh.Run cmd, 0, False'
     )
     $path = Join-Path $Dir 'run-hidden.vbs'
-    if (Test-DryRun) { Write-Plan "Would write $path" }
+    if (Test-DryRun) { Write-Plan "Would write $path (windowless launcher: wscript.exe -> run-hidden.vbs -> powershell.exe -File start-runner.ps1, WScript.Shell Run window style 0; no -WindowStyle Hidden)" }
     else { [IO.File]::WriteAllText($path, ($lines -join "`r`n") + "`r`n", (New-Object Text.UTF8Encoding $false)); Write-Host "Wrote $path" }
 }
 
@@ -653,7 +774,7 @@ public class HayatamaRunnerService : ServiceBase
 function Install-RunnerTask([string]$Dir) {
     $vbs = Join-Path $Dir 'run-hidden.vbs'
     if (Test-DryRun) {
-        Write-Plan "Would (re)register the scheduled task '$($script:TaskName)' (at logon, hidden, via $vbs) and start it"
+        Write-Plan "Would (re)register the scheduled task '$($script:TaskName)' (at logon, hidden, via wscript.exe `"$vbs`") and start it"
         return
     }
     $action = New-ScheduledTaskAction -Execute 'wscript.exe' -Argument ('"' + $vbs + '"') -WorkingDirectory $Dir
@@ -793,22 +914,22 @@ if ($pyMajor -lt $script:MinPythonMajor -or ($pyMajor -eq $script:MinPythonMajor
 }
 Write-Host "Python: $versionText ($pythonExe)"
 
-# The windowless interpreter next to python.exe, when available.
+# The windowless interpreter, when available. Only a real
+# pythonw.exe / pyw.exe (.exe) is adopted; batch shims such as
+# pyenv's pythonw.bat are ignored (see Find-WindowlessPython).
 $launchExe = $pythonExe
 $launchPrefix = $pythonPrefix
-$pythonw = $null
-$pythonDir = Split-Path $pythonExe
-if ($pythonDir) {
-    $candidate = Join-Path $pythonDir 'pythonw.exe'
-    if (Test-Path $candidate) { $pythonw = $candidate }
-}
-if (-not $pythonw) { $pythonw = Find-CommandPath 'pythonw' }
+$pythonw = Find-WindowlessPython $pythonExe $pythonPrefix
 if ($pythonw) {
     $launchExe = $pythonw
-    $launchPrefix = ''
+    # pythonw.exe is invoked directly and needs no launcher
+    # prefix; pyw.exe is the py launcher itself and keeps it.
+    if ((Split-Path $pythonw -Leaf) -notlike 'pyw*') { $launchPrefix = '' }
     Write-Host "Windowless interpreter: $pythonw"
+    if (Test-DryRun) { Write-Plan "Windowless interpreter: $pythonw (.exe only; batch shims such as pythonw.bat are not used)" }
 } else {
-    Write-Host 'pythonw.exe was not found; the runner will be started with a hidden window instead.'
+    Write-Host 'pythonw.exe was not found (batch shims such as pythonw.bat are not used as a windowless interpreter); the runner will be started via CreateNoWindow so no window appears.'
+    if (Test-DryRun) { Write-Plan 'Windowless interpreter: none (.exe not found; batch shims ignored) -- start-runner.ps1 / the service host will use CreateNoWindow = true instead' }
 }
 
 $gitExe = Find-CommandPath 'git'
@@ -951,10 +1072,13 @@ if (Test-DryRun) {
     Write-Host "Planned resident mode: $Mode"
     if ($Mode -eq 'Service') {
         Write-Plan "Would build and register the Windows service '$($script:ServiceName)' (see Install-RunnerService for the constraints)"
+        Write-Plan "Windowless launch path: service host -> $launchExe with CreateNoWindow = true (unchanged); -WindowStyle Hidden is not used"
     } elseif ($Mode -eq 'ScheduledTask') {
         Write-Plan "Would register and start the scheduled task '$($script:TaskName)'"
+        Write-Plan "Windowless launch path: wscript.exe -> $(Join-Path $InstallDir 'run-hidden.vbs') -> start-runner.ps1 -> $launchExe with CreateNoWindow = true; -WindowStyle Hidden is not used"
     } else {
         Write-Plan 'Would leave start-runner.ps1 / stop-runner.ps1 / run-hidden.vbs for manual use'
+        Write-Plan "Windowless launch path: wscript.exe -> $(Join-Path $InstallDir 'run-hidden.vbs') -> start-runner.ps1 -> $launchExe with CreateNoWindow = true (same path as ScheduledTask); -WindowStyle Hidden is not used"
     }
     Write-Plan 'Would then run one heartbeat connection test (skipped in dry-run because it updates the server-side last-seen time)'
     return
@@ -976,7 +1100,7 @@ if ($checkToken) {
 }
 
 if (-not $verified) {
-    Write-Warning 'The runner was installed but NOT started, because the connection test did not succeed. Fix the cause above, then start it with start-runner.ps1 (or re-run this installer).'
+    Write-Warning 'The runner was installed but NOT started, because the connection test did not succeed. Fix the cause above, then start it via run-hidden.vbs (wscript.exe, no window) or start-runner.ps1 in a shell to see errors (or re-run this installer).'
     Write-Host "Installed in: $InstallDir"
     return
 }
@@ -1001,8 +1125,8 @@ switch ($Mode) {
     }
     'Manual' {
         Write-Host 'The runner is not resident. To run CI on this machine:'
-        Write-Host "    Start (no window): double-click $(Join-Path $InstallDir 'run-hidden.vbs')"
-        Write-Host "    Start (in a shell): & '$(Join-Path $InstallDir 'start-runner.ps1')'"
+        Write-Host "    Start (no window, same path as ScheduledTask): wscript.exe `"$(Join-Path $InstallDir 'run-hidden.vbs')`"  (or double-click run-hidden.vbs)"
+        Write-Host "    Start (in a shell, to see errors): & '$(Join-Path $InstallDir 'start-runner.ps1')'  (the runner child still starts with CreateNoWindow / the windowless interpreter)"
         Write-Host "    Stop (only its own process tree): & '$(Join-Path $InstallDir 'stop-runner.ps1')'"
     }
 }

@@ -1,7 +1,7 @@
 //! Site user administration: `/admin/users`, site
 //! admins only.
 //!
-//! Before this module accounts could only appear through
+//! Accounts previously could only appear through
 //! self-registration (`/register`) or the `create-admin` CLI; an
 //! admin had no way to provision, deactivate or repair an account
 //! from the UI. This page provides:
