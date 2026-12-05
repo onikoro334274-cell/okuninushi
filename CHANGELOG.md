@@ -9,6 +9,17 @@
 現行形式への移行完了を確認したうえで v2.25 で外した（詳細は v2.25 のエントリ）。旧形式のままの
 データは現行版では読めない。
 
+## v2.32 — 2026-12-05（履歴節・運用スクリプトの内部表記の除去）
+
+CHANGELOG と DESIGN の過去版の節（v2.25〜v2.29 対応分）に
+残っていた内部向けの表記を、内容を保ったまま一般的な記述に
+書き換えた（見出しや箇条書きに付いていた番号と、特定の環境に
+固有の事情への言及を除去）。`update.sh` のコメントと
+`deploy-*.sh`・`verify-*` の冒頭コメント・docstring に
+残っていた開発工程への言及も外した。スクリプトの挙動・
+機能・DB スキーマ・ディスク形式は無変更。
+設計は DESIGN.md 5.32 節を参照。
+
 ## v2.31 — 2026-12-05（内部表記の除去の残り・Windows ランナーの窓なし起動・pass_env の PATH の扱い）
 
 docs/install.md・CHANGELOG・DESIGN・locales・Rust コードの
@@ -51,7 +62,7 @@ Windows 対応は評価のみで実装していない。
 機能・DB スキーマ・ディスク形式は無変更。
 設計は DESIGN.md 5.30 節を参照。
 
-## v2.29 — 2026-12-05（公開版からの採用分・README拡充）
+## v2.29 — 2026-12-05（README拡充・メタデータ追加）
 
 Cargo.toml 5件（kunitokotachi／ukihashi／omoikane／okuninushi／
 mikazuchi）に `license = "MIT"` と `authors` を追加し、SQLite 形式
