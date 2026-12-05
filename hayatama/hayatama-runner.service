@@ -1,0 +1,23 @@
+[Unit]
+Description=Okuninushi CI runner
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+# Run the runner as a dedicated, unprivileged user. CI jobs execute
+# arbitrary shell commands from repository committers — never run
+# this as root or as a user that can read the Okuninushi server's data.
+# Server side of the same rule: the Okuninushi data directory
+# (OKUNINUSHI_DATA_DIR) must be chmod 700 so this user cannot read
+# the database or config (see README.md, "データディレクトリの権限").
+User=hayatama-ci
+WorkingDirectory=/opt/hayatama-runner
+ExecStart=/usr/bin/python3 /opt/hayatama-runner/runner.py /opt/hayatama-runner/runner.json
+Restart=on-failure
+RestartSec=10
+NoNewPrivileges=true
+PrivateTmp=true
+
+[Install]
+WantedBy=multi-user.target

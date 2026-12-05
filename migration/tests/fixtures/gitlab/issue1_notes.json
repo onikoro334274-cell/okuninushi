@@ -1,0 +1,1 @@
+[{"author":{"id":8,"name":"Bob B","username":"bob"},"body":"Reproduced on staging.","created_at":"2024-02-01T09:30:00.000Z","id":1,"system":false},{"author":{"id":7,"name":"Alice A","username":"alice"},"body":"Status changed to opened","created_at":"2024-02-01T10:00:00.000Z","id":2,"system":true}]

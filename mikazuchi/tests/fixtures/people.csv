@@ -1,0 +1,6 @@
+id,name,score,joined,note
+1,Alice,98.5,2024-01-15 10:30:00,"Hello, world"
+2,"Bob ""B"" Smith",,2024-01-01 00:00:00,"multi
+line note"
+3,Carol,75,,
+4,Dave

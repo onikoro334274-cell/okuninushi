@@ -1,0 +1,15 @@
+# Okuninushi sample plugin: event logger.
+# Installation = placing this directory under the server's plugins/
+# directory (server administrator only; see docs/plugins.md).
+id: event-logger
+name: Event Logger
+version: 1.0.0
+description: Appends every received event as one JSON line to events.log in the plugin directory.
+author: Okuninushi
+# Delivery: run this command (argv array, no shell) with the event
+# JSON on stdin, working directory = this plugin's directory.
+command: python3 handler.py
+hooks: issue.created, issue.updated, issue.commented, repo.push, pull.created, pull.merged, time_entry.created
+setting.prefix.type: string
+setting.prefix.default: event
+setting.prefix.label: Log line prefix

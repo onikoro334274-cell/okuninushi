@@ -1,0 +1,212 @@
+//! Site settings page: `/admin/site`, site admins only.
+//!
+//! Settings that live here: whether new-account registration is
+//! open (the value is the site setting
+//! `registration_open` — "1" / "0", absent = open — editable at
+//! runtime, unlike the older `OKUNINUSHI_ALLOW_REGISTRATION`
+//! environment switch, which remains as a hard kill switch that
+//! always wins), and the SMTP configuration for the optional mail
+//! notifications (keys `smtp_*`, the password is never
+//! shown again after saving — the webhook-secret rule).
+
+use kunitokotachi::{Request, Response};
+
+use crate::futsunushi;
+use crate::db;
+use crate::i18n;
+use crate::web::{self, FormError};
+use crate::AppState;
+
+fn render_page(state: &AppState, user: &db::User, csrf: &str, error: Option<&str>) -> Response {
+    let lang = &user.locale;
+    let open = {
+        let conn = state.db.lock().unwrap();
+        db::registration_open(&conn).unwrap_or(true)
+    };
+    let checked = if open { " checked" } else { "" };
+    let env_note = if state.config.allow_registration {
+        String::new()
+    } else {
+        format!(
+            "<p class=\"err\" role=\"alert\">{}</p>",
+            i18n::t(lang, "admin.site.env_disabled")
+        )
+    };
+    let err = match error {
+        Some(msg) => web::error_summary(lang, &[FormError::global(msg.to_string())]),
+        None => String::new(),
+    };
+    let crumbs = web::root_crumbs(
+        lang,
+        vec![(i18n::t(lang, "nav.admin_site"), "/admin/site".to_string())],
+    );
+    // SMTP section: the mail feature exists only when a
+    // host is set; the password field is always rendered empty and
+    // an empty submit keeps the stored one.
+    let smtp = {
+        let conn = state.db.lock().unwrap();
+        crate::kotoshironushi::smtp_settings(&conn)
+    };
+    let (smtp_host, smtp_port, smtp_from, smtp_user, sel_none, sel_starttls, sel_tls, pw_note) =
+        match &smtp {
+            Some(s) => (
+                s.host.clone(),
+                s.port.to_string(),
+                s.from_addr.clone(),
+                s.username.clone(),
+                if s.security == "none" { " selected" } else { "" },
+                if s.security == "starttls" { " selected" } else { "" },
+                if s.security == "tls" { " selected" } else { "" },
+                i18n::t(lang, "admin.site.smtp.password_set"),
+            ),
+            None => (
+                String::new(),
+                "25".to_string(),
+                String::new(),
+                String::new(),
+                " selected",
+                "",
+                "",
+                i18n::t(lang, "admin.site.smtp.password_unset"),
+            ),
+        };
+    let smtp_form = format!(
+        "<form method=\"post\" action=\"/admin/site/smtp\">{}\
+         <fieldset><legend>{}</legend>\
+         <p><label>{} <input name=\"smtp_host\" value=\"{}\"></label></p>\
+         <p><label>{} <input name=\"smtp_port\" value=\"{}\" size=\"6\"></label></p>\
+         <p><label>{} <select name=\"smtp_security\">\
+         <option value=\"none\"{}>{}</option>\
+         <option value=\"starttls\"{}>STARTTLS</option>\
+         <option value=\"tls\"{}>{}</option></select></label></p>\
+         <p><label>{} <input name=\"smtp_from\" value=\"{}\"></label></p>\
+         <p><label>{} <input name=\"smtp_username\" value=\"{}\"></label></p>\
+         <p><label>{} <input type=\"password\" name=\"smtp_password\" value=\"\"></label> <small>{}</small></p>\
+         <p>{}</p></fieldset>\
+         <p><button type=\"submit\" class=\"btn-primary\">{}</button></p></form>",
+        web::csrf_field(csrf),
+        i18n::t(lang, "admin.site.smtp.legend"),
+        i18n::t(lang, "admin.site.smtp.host"),
+        web::esc(&smtp_host),
+        i18n::t(lang, "admin.site.smtp.port"),
+        web::esc(&smtp_port),
+        i18n::t(lang, "admin.site.smtp.security"),
+        sel_none,
+        i18n::t(lang, "admin.site.smtp.security.none"),
+        sel_starttls,
+        sel_tls,
+        i18n::t(lang, "admin.site.smtp.security.tls"),
+        i18n::t(lang, "admin.site.smtp.from"),
+        web::esc(&smtp_from),
+        i18n::t(lang, "admin.site.smtp.username"),
+        web::esc(&smtp_user),
+        i18n::t(lang, "admin.site.smtp.password"),
+        pw_note,
+        i18n::t(lang, "admin.site.smtp.note"),
+        i18n::t(lang, "common.save")
+    );
+    let body = format!(
+        "{}<h1>{}</h1>{}{}\
+         <form method=\"post\" action=\"/admin/site\">{}\
+         <fieldset><legend>{}</legend>\
+         <p><label><input type=\"checkbox\" name=\"registration_open\" value=\"1\"{}> {}</label></p>\
+         <p>{}</p></fieldset>\
+         <p><button type=\"submit\" class=\"btn-primary\">{}</button></p></form>{}",
+        crumbs,
+        i18n::t(lang, "admin.site.title"),
+        env_note,
+        err,
+        web::csrf_field(csrf),
+        i18n::t(lang, "admin.site.registration.legend"),
+        checked,
+        i18n::t(lang, "admin.site.registration.label"),
+        i18n::t(lang, "admin.site.registration.note"),
+        i18n::t(lang, "common.save"),
+        smtp_form
+    );
+    let title = i18n::t(lang, "admin.site.title");
+    web::page(&title, Some(user), csrf, &body)
+}
+
+pub async fn admin_site_page(state: AppState, req: Request) -> Response {
+    let user = match web::require_user(&state, &req.headers) {
+        Ok(u) => u,
+        Err(r) => return r,
+    };
+    if !user.is_admin {
+        return web::forbidden();
+    }
+    let csrf = futsunushi::csrf_token(&req.headers);
+    render_page(&state, &user, &csrf, None)
+}
+
+pub async fn admin_site_submit(state: AppState, req: Request) -> Response {
+    let user = match web::require_user(&state, &req.headers) {
+        Ok(u) => u,
+        Err(r) => return r,
+    };
+    if !user.is_admin {
+        return web::forbidden();
+    }
+    let form = req.form();
+    if !futsunushi::csrf_valid(&req.headers, &web::field(&form, "csrf_token")) {
+        return web::forbidden();
+    }
+    // An unchecked checkbox is simply absent from the form data.
+    let open = web::field(&form, "registration_open") == "1";
+    {
+        let conn = state.db.lock().unwrap();
+        let _ = db::set_site_setting(
+            &conn,
+            "registration_open",
+            Some(if open { "1" } else { "0" }),
+        );
+    }
+    web::redirect("/admin/site")
+}
+
+/// Save the SMTP settings. An empty host disables the
+/// mail feature; an empty password field keeps the stored password
+/// (it is never rendered back, like webhook secrets).
+pub async fn admin_smtp_submit(state: AppState, req: Request) -> Response {
+    let user = match web::require_user(&state, &req.headers) {
+        Ok(u) => u,
+        Err(r) => return r,
+    };
+    if !user.is_admin {
+        return web::forbidden();
+    }
+    let form = req.form();
+    if !futsunushi::csrf_valid(&req.headers, &web::field(&form, "csrf_token")) {
+        return web::forbidden();
+    }
+    let host = web::field(&form, "smtp_host").trim().to_string();
+    let port_raw = web::field(&form, "smtp_port").trim().to_string();
+    let port: i64 = port_raw.parse().unwrap_or(0);
+    if !host.is_empty() && !(1..=65535).contains(&port) {
+        let csrf = futsunushi::csrf_token(&req.headers);
+        let msg = i18n::t(&user.locale, "admin.site.smtp.error.port");
+        return render_page(&state, &user, &csrf, Some(&msg));
+    }
+    let security = match web::field(&form, "smtp_security").as_str() {
+        "starttls" => "starttls",
+        "tls" => "tls",
+        _ => "none",
+    };
+    {
+        let conn = state.db.lock().unwrap();
+        let set = |k: &str, v: &str| {
+            let _ = db::set_site_setting(&conn, k, Some(v));
+        };
+        set("smtp_host", &host);
+        set("smtp_port", &port_raw);
+        set("smtp_security", security);
+        set("smtp_from", web::field(&form, "smtp_from").trim());
+        set("smtp_username", web::field(&form, "smtp_username").trim());
+        let password = web::field(&form, "smtp_password");
+        if !password.is_empty() {
+            set("smtp_password", &password);
+        }
+    }
+    web::redirect("/admin/site")
+}

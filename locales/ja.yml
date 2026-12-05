@@ -1,0 +1,977 @@
+# Okuninushi ロケールファイル（日本語）
+# 形式: 1行に `key: value` を1つ。# で始まる行と空行は無視されます。
+# 値の中の {name} は画面表示時に置換されます。
+# 値を "..." で囲むと、そのまま使われます（: を含む値などに使用）。
+
+# ---- 共通 ----
+common.add: 追加
+common.all: すべて
+common.assignee: 担当者
+common.back: 戻る
+common.activity: 作業分類
+common.comment: コメント
+common.comment_submit: コメントする
+common.create: 作成
+common.date: 日付
+common.delete: 削除
+common.due_date: 期日
+common.edit: 編集
+common.error: エラー
+common.filter: 絞り込み
+common.hours: 時間
+common.hours_value: {hours} 時間
+common.none: （なし）
+common.optional: （任意）
+common.priority: 優先度
+common.progress: 進捗率
+common.save: 保存
+common.search: 検索
+common.start_date: 開始日
+common.status: ステータス
+common.subject: 題名
+common.tracker: トラッカー
+common.unassigned: （未割当）
+common.update: 更新
+
+# ---- フォーム共通（エラー集約表示） ----
+form.error_summary_heading: "{count}件のエラーのため保存できませんでした"
+
+# ---- 優先度 ----
+priority.1: 低
+priority.2: 中
+priority.3: 高
+priority.4: 緊急
+
+# ---- ナビゲーション ----
+milestone.assign: 割り当て
+milestone.close: 閉じる
+milestone.create: マイルストーンを作成
+milestone.description: 説明
+milestone.due: "期日: {date}"
+milestone.error.name_required: 名前を入力してください。
+milestone.none: まだマイルストーンがありません。
+milestone.note: ガントがチケットごとの予定（開始日・期日）を表すのに対し、マイルストーンはリリース単位でチケットをまとめ、完了した割合を示します。
+milestone.progress_value: "{closed} / {total} 件完了（{pct}%）"
+milestone.reopen: 再開する
+milestone.status.closed: 閉じている
+milestone.status.open: 開いている
+milestone.title: マイルストーン
+milestone.unassigned: 未割り当て
+nav.login: ログイン
+nav.logout: ログアウト
+nav.projects: プロジェクト
+nav.register: 新規登録
+nav.settings: 設定
+nav.tokens: APIトークン
+nav.notifications: 通知
+
+# ---- ログイン ----
+login.error.invalid: ログインIDまたはパスワードが違います。
+login.error.disabled: このアカウントは無効化されています。サイト管理者にお問い合わせください。
+login.id: ログインID
+login.password: パスワード
+login.rate_limited: ログイン試行が多すぎます。しばらく待ってから再試行してください。
+login.submit: ログイン
+login.title: ログイン
+
+# ---- 新規登録 ----
+register.display_name: 表示名
+register.error.failed: 登録に失敗しました。
+register.error.format: ログインIDの形式が正しくありません。
+register.error.hash: パスワードの処理に失敗しました。
+register.error.password_short: パスワードは8文字以上にしてください。
+register.error.taken: そのログインIDは既に使われています。
+register.id_hint: ログインID（英小文字・数字・-・_）
+register.password_hint: パスワード（8文字以上）
+register.submit: 登録
+register.title: 新規登録
+register.closed: 現在、新規登録は受け付けていません。アカウントが必要な場合はサイト管理者にお問い合わせください。
+
+# ---- ダッシュボード ----
+dashboard.col.description: 説明
+dashboard.col.key: キー
+dashboard.col.name: 名前
+dashboard.new: ＋ 新規プロジェクト
+dashboard.title: プロジェクト
+dashboard.activity: 最近の活動
+dashboard.activity.empty: まだ活動はありません
+
+# ---- プロジェクト ----
+project.col.default_branch: デフォルトブランチ
+project.col.display_name: 表示名
+project.col.login: ログインID
+project.col.role: 権限
+project.issue_counts: 全{total}件・未完了{open}件
+project.issues: チケット
+project.login_id: ログインID
+project.member_add: メンバー追加
+project.members: メンバー
+project.repo_create: リポジトリ作成
+project.repo_name: リポジトリ名
+project.repos: リポジトリ
+project.search.placeholder: チケットとWikiを検索
+project.time_report: 工数レポート
+
+# ---- プロジェクト作成 ----
+project_new.description: 説明
+project_new.error.failed: プロジェクトの作成に失敗しました。
+project_new.error.key: キーの形式が正しくないか、予約語です。
+project_new.error.taken: そのキーは既に使われています。
+project_new.key_hint: キー（URL用・英小文字・数字・-・_）
+project_new.name: 名前
+project_new.title: 新規プロジェクト
+
+# ---- リポジトリ ----
+blob.binary: （バイナリファイルのため表示できません）
+blob.meta: "{lines} 行 · {bytes} バイト"
+blob.comment.add: この行にコメント
+blob.comment.submit: コメントする
+blob.comments.title: 行コメント
+blob.comments.empty: このコミット・このファイルへの行コメントはまだありません。行の💬から付けられます。
+blob.comments.line: 行
+commit.heading: コミット {sha}
+commit.title: コミット
+commits.col.author: 作者
+commits.col.commit: コミット
+commits.col.date: 日時
+commits.col.subject: 件名
+commits.title: コミット履歴
+repo.branch_label: "ブランチ: {options}"
+repo.branch_go: 切り替え
+repo.commits: コミット履歴
+repo.create_failed: リポジトリの作成に失敗しました
+repo.empty: まだコミットがありません。手元で作成して push してください。
+repo.root: ルート
+repo.tree: ツリー
+
+# ---- APIトークン ----
+tokens.col.created: 作成
+tokens.col.last_used: 最終使用
+tokens.col.scope: スコープ
+tokens.issue: 発行
+tokens.issued_note: "トークンを発行しました（この画面でしか表示されません）:"
+tokens.issued_usage: git の Basic 認証のパスワードとして使えます。
+tokens.never_used: 未使用
+tokens.new: 新規発行
+tokens.revoke: 失効
+tokens.scope: スコープ
+tokens.scope.full: 全権（API・Git とも読み書き可）
+tokens.scope.gitonly: Git転送のみ（API不可）
+tokens.scope.read: 読み取り専用
+tokens.title: APIトークン
+tokens.error.name_required: 名前を入力してください。
+
+# ---- 設定 ----
+settings.language: 言語
+settings.language.ja: 日本語
+settings.save: 保存
+settings.title: 設定
+
+# ---- チケット一覧 ----
+issue.col.estimated: 予定(h)
+issue.col.spent: 実績(h)
+issue.due_overdue: {date}（超過）
+issue_list.count: 全{count}件
+issue_list.csv: CSVでダウンロード
+issue_list.heading: {project} のチケット
+issue_list.new: ＋ 新規チケット
+issue_list.title: チケット
+
+# ---- 未整理（トリアージ） ----
+triage.title: 未整理
+triage.heading: {project} の未整理チケット
+triage.description: 初期ステータス（{status}）のまま、担当者が付いていないチケットを古い順に並べています。詳細を開いて担当者やステータスを付けると、この一覧から外れます。保存済みフィルタとは別に、常にこの条件で固定された入口です。
+triage.empty: 未整理のチケットはありません。すべて担当付けかステータス変更が済んでいます。
+triage.link: 未整理を見る
+triage.back: チケット一覧へ戻る
+
+# ---- キーボードショートカット ----
+shortcuts.help_title: キーボードショートカット
+shortcuts.help_close: 閉じる
+shortcuts.open_help: ショートカット一覧を開く（開いているときは閉じる）
+shortcuts.close_help: ヘルプを閉じる
+shortcuts.go_dashboard: ダッシュボードへ移動
+shortcuts.go_board: マイかんばんへ移動
+shortcuts.go_settings: 設定へ移動
+shortcuts.go_issues: プロジェクトのチケット一覧へ移動
+shortcuts.go_kanban: プロジェクトのかんばんへ移動
+shortcuts.list_move: チケット一覧・未整理で行を移動
+shortcuts.list_open: 選択中のチケットを開く
+shortcuts.back_to_list: チケット・PRの詳細から一覧へ戻る
+shortcuts.note: 入力欄にフォーカスしているときは効きません。削除やマージなどの確定操作には割り当てていません。
+
+# ---- チケット ----
+issue.comment.quick_hint: 行頭コマンドが使えます: /assign @ログインID、/due 2026-12-31、/spend 1.5h、/close、/reopen（実行されたコマンドは本文から除かれます）
+issue.comment.title: コメントを追加
+issue.ai_activity: AIの活動
+issue.commits: 関連コミット
+issue.description: 説明
+issue.description_label: 説明（Markdown可）
+issue.est_hours_label: 予定工数（時間）
+issue.history: コメント・変更履歴
+issue.meta.author: 作成者
+issue.meta.created: 作成
+issue.meta.est_hours: 予定工数
+issue.meta.spent_hours: 実績工数
+issue.meta.updated: 更新
+issue.no_description: （説明なし）
+issue.no_history: まだ履歴はありません。
+issue.parent_label: 親チケット
+issue.spent_with_est: {spent} 時間（予定 {est} 時間との差分 {diff} 時間）
+issue.time.none: 作業記録はまだありません。
+issue.time.title: 工数
+issue_new.title: 新規チケット
+
+# ---- チケットのエラー ----
+issue.error.assignee_invalid: 担当者が不正です。
+issue.error.assignee_not_member: 担当者はプロジェクトのメンバーから選んでください。
+issue.error.comment_required: コメントを入力してください。
+issue.error.create_failed: チケットの作成に失敗しました。
+issue.error.date_format: "日付の形式が正しくありません: {value}"
+issue.error.hours_negative: "工数は0以上の数値で入力してください: {value}"
+issue.error.no_default_status: ステータスの初期データがありません。
+issue.error.parent_cycle: 循環する親子関係は作れません。
+issue.error.parent_invalid: 親チケットが不正です。
+issue.error.parent_other_project: 親チケットは同じプロジェクトから選んでください。
+issue.error.parent_self: 自分自身を親チケットにはできません。
+issue.error.priority_invalid: 優先度が不正です。
+issue.error.ratio_range: 進捗率は0〜100で入力してください。
+issue.error.status_invalid: ステータスが不正です。
+issue.error.subject_required: 題名を入力してください。
+issue.error.tracker_invalid: トラッカーが不正です。
+issue.error.tracker_missing: トラッカーが存在しません。
+issue.error.transition: 許可されていないステータス遷移です。
+
+# ---- チケットテンプレート・保存済みフィルタ・関連チケット ----
+relation.add: 関連を追加
+relation.error.duplicate: その関連はすでにあります。
+relation.error.not_found: 指定した番号のチケットがこのプロジェクトにありません。
+relation.error.self: 自分自身とは関連付けできません。
+relation.error.type_invalid: 関係の種別が不正です。
+relation.none: 関連チケットはありません。
+relation.number: チケット番号
+relation.title: 関連チケット
+relation.type.blocked_by: ブロックされている
+relation.type.blocks: ブロックする
+relation.type.copied_from: コピー元
+relation.type.copied_to: コピー先
+relation.type.duplicated_by: 重複元にされている
+relation.type.duplicates: 重複する
+relation.type.relates: 関連
+relation.type_label: 関係
+saved_filter.error.name_required: フィルタ名を入力してください。
+saved_filter.name: フィルタ名
+saved_filter.none: 保存済みフィルタはまだありません。
+saved_filter.public: プロジェクトで共有
+saved_filter.save: この条件を保存
+saved_filter.title: 保存済みフィルタ
+template.all_trackers: すべてのトラッカー
+template.apply: 適用
+template.auto: 自動（既定テンプレート）
+template.copy_link: コピーして新規作成
+template.error.assignee_missing: 担当者のユーザーが見つかりません。
+template.error.duplicate_name: 同じ名前のテンプレートがこのスコープにすでにあります。
+template.error.name_required: テンプレート名を入力してください。
+template.error.position_invalid: 並び順は数値で入力してください。
+template.global_note: グローバルテンプレートは全プロジェクトで使えます。
+template.is_default: 既定にする
+template.name: テンプレート名
+template.project_note: このプロジェクト専用のテンプレートです。
+template.replace_note: 適用すると、入力中の内容はテンプレートの値で置き換わります。
+template.title: チケットテンプレート
+template.unspecified: （指定なし）
+
+# ---- 工数 ----
+report.by_issue: チケット別（予定対実績）
+report.by_member: メンバー別
+report.by_month: 月別
+report.col.count: 件数
+report.col.diff: 差分(h)
+report.col.member: メンバー
+report.col.month: 月
+report.heading: {project} の工数レポート
+report.page_title: 工数レポート
+time.col.user: 登録者
+time.error.activity_invalid: 作業分類が不正です。
+time.error.hours_numeric: "時間は数値で入力してください: {value}"
+time.error.hours_unit: 時間は0.25単位の正の数で入力してください。
+time.hours_placeholder: 0.25単位
+time.hours_unit_note: （0.25単位）
+time.submit: 工数を登録
+time.total: 合計
+time_edit.page_title: 工数の編集
+time_edit.title: 工数の編集（#{number}）
+
+# ---- Wiki ----
+wiki.attachments: 添付ファイル
+wiki.attachment_meta: （{size} バイト・{uploader}）
+wiki.col.editor: 編集者
+wiki.col.version: 版
+wiki.create_with_title: このタイトルで新規作成
+wiki.diff_heading: 差分：{title}（版{from} → 版{to}）
+wiki.diff_page_title: Wiki差分
+wiki.diff_prev: 前版との差分
+wiki.edit_heading: Wikiページの編集：{title}
+wiki.edit_page_title: Wikiページの編集
+wiki.embed_hint: 本文中で <code>![[ファイル名]]</code> と書くと、その添付を本文内に表示できます。
+wiki.empty: まだページがありません。
+wiki.form.body: 本文（Markdown可）
+wiki.form.comment: 編集コメント
+wiki.form.parent: 親ページ
+wiki.form.title: タイトル
+wiki.history: 履歴
+wiki.history_heading: 履歴：{title}
+wiki.history_page_title: Wiki履歴
+wiki.index_heading: {project} のWiki
+wiki.new: ＋ 新規ページ
+wiki.new_heading: Wikiページの新規作成
+wiki.new_page_title: Wiki新規ページ
+wiki.no_attachments: 添付ファイルはありません。
+wiki.not_found_body: このページはまだ存在しません。
+wiki.old_version_note: これは過去の版の内容です（現在の版は{current}）。
+wiki.rollback: この版へ巻き戻し
+wiki.toc: 目次
+wiki.tree_meta: （版{version}・{date}更新）
+wiki.upload: アップロード
+wiki.upload_limit: （10MBまで）
+wiki.version_label: 版{version}
+wiki.version_meta: 版{version} · {author} · {date}
+wiki.version_suffix: （版{version}）
+
+# ---- Wikiのエラー ----
+wiki.error.attachment_register_failed: 添付の登録に失敗しました。
+wiki.error.create_failed: ページの作成に失敗しました。
+wiki.error.parent_cycle: 循環する親子関係は作れません。
+wiki.error.parent_invalid: 親ページが不正です。
+wiki.error.parent_other_project: 親ページは同じプロジェクトから選んでください。
+wiki.error.parent_self: 自分自身を親ページにはできません。
+wiki.error.rollback_failed: 巻き戻しに失敗しました。
+wiki.error.title_duplicate: 同じタイトルのページが既にあります。
+wiki.error.title_invalid_chars: タイトルに使えない文字が含まれています。
+wiki.error.title_required: タイトルを入力してください。
+wiki.error.title_reserved: そのタイトルは予約されているため使えません。
+wiki.error.title_too_long: タイトルは100文字以内にしてください。
+wiki.error.update_failed: ページの更新に失敗しました。
+wiki.error.upload_bad_format: アップロードの形式が正しくありません。
+wiki.error.upload_dir_failed: 保存先の作成に失敗しました。
+wiki.error.upload_no_file: ファイルが選択されていません。
+wiki.error.upload_save_failed: ファイルの保存に失敗しました。
+wiki.error.upload_too_large: ファイルが大きすぎます（10MBまで）。
+
+# ---- 検索 ----
+search.heading: {project} の検索
+search.no_results: 該当するチケット・Wikiページはありませんでした。
+search.title: 検索
+search.wiki_result: Wiki：{title}
+search.kind_issue: チケット
+search.kind_wiki: Wiki
+
+# ---- カンバン ----
+board.card.due: 期日 {date}
+board.empty_column: （なし）
+board.heading: {project} のカンバン
+board.my_heading: 自分の担当チケット
+board.my_title: 自分の担当ボード
+board.title: カンバン
+board.wip.label: WIP上限（列ごと・0=無制限）
+board.wip.over: 上限超過
+board.wip.save: 設定を保存
+nav.my_board: 自分の担当ボード
+project.board: カンバン
+project.gantt: ガントチャート
+project.ai_settings: AI設定
+project.ai_merge_allowed: AIアカウントによるマージを許可する
+project.ai_direct_push_allowed: AIアカウントによるデフォルトブランチへの直接pushを許可する
+project.plugins: プラグイン
+project.stats.open_issues: 未完了チケット
+project.stats.open_prs: オープンPR
+project.stats.wiki_pages: Wikiページ
+project.stats.total_hours: 総工数
+project.recent_issues: 最近のチケット
+project.no_recent_issues: まだチケットがありません。
+project.no_repos: まだリポジトリがありません。
+project.no_commits: まだコミットがありません
+project.col.last_commit: 最終コミット
+
+# ---- プラグイン ----
+plugins.enable: このプロジェクトで有効にする
+plugins.hooks: 対象イベント
+plugins.provides: 提供する能力
+plugins.accuracy: 精度
+plugins.provider_not_approved: このプラグインはプロバイダとしてサイト管理者の許可がまだありません（/admin/plugins で許可すると有効化できます）
+plugins.none: インストール済みのプラグインはありません（サーバーの plugins ディレクトリに配置してください）
+
+# ---- ガントチャート ----
+gantt.bar_title: "{start} - {due}（{ratio}%）"
+gantt.col.issue: チケット
+gantt.empty: 表示できるチケットがありません
+gantt.heading: {project} のガントチャート
+gantt.month.1: 1月
+gantt.month.2: 2月
+gantt.month.3: 3月
+gantt.month.4: 4月
+gantt.month.5: 5月
+gantt.month.6: 6月
+gantt.month.7: 7月
+gantt.month.8: 8月
+gantt.month.9: 9月
+gantt.month.10: 10月
+gantt.month.11: 11月
+gantt.month.12: 12月
+gantt.month_label: "{year}年{month}"
+gantt.next_month: 次月
+gantt.no_dates: 日付のないチケット（{count}件）
+gantt.prev_month: 前月
+gantt.title: ガントチャート
+gantt.today: 今日
+
+# ---- ブランチ ----
+branches.col.branch: ブランチ
+branches.col.date: 日時
+branches.col.latest: 最新コミット
+branches.default: デフォルト
+branches.empty: ブランチがありません
+branches.heading: ブランチ一覧
+branches.new_pr: PRを作成
+branches.title: ブランチ
+repo.branches: ブランチ
+repo.pulls: プルリクエスト
+
+# ---- プルリクエスト ----
+issue.pulls: 関連プルリクエスト
+pulls.close: クローズ
+pulls.col.author: 作成者
+pulls.col.branches: ブランチ
+pulls.col.comments: コメント
+pulls.col.created: 作成
+pulls.col.number: "#"
+pulls.col.title: タイトル
+pulls.comment.add_file: ファイルにコメント
+pulls.comment.add_line: 行コメント
+pulls.comment.cancel: 取り消し
+pulls.comment.file_target: "{path} へのファイルコメント"
+pulls.comment.line_target: "{path} の {line} 行目へのコメント"
+pulls.create: 作成
+pulls.detail.conversation: コメント・レビュー
+pulls.detail.diff: 差分
+pulls.detail.linked_issues: 関連チケット
+pulls.detail.no_comments: まだコメントはありません
+pulls.detail.no_diff: 差分はありません
+pulls.empty: プルリクエストがありません
+pulls.error.branch_missing: ブランチが存在しません
+pulls.error.create_failed: プルリクエストの作成に失敗しました
+pulls.error.duplicate: 同じブランチの組み合わせでオープン中のプルリクエストがあります
+pulls.error.no_changes: 先ブランチとの差分がありません
+pulls.error.not_open: このプルリクエストはオープンではありません
+pulls.error.same_branch: 元ブランチと先ブランチが同じです
+pulls.error.title_required: タイトルを入力してください
+pulls.error.verdict_invalid: レビューの種別が不正です
+pulls.filter.all: すべて
+pulls.heading: プルリクエスト
+pulls.merge.ai_forbidden: AIアカウントはマージできません（マージは人間のユーザーのみ）
+pulls.merge.ai_disabled: このプロジェクトではAIアカウントによるマージが無効化されています
+pulls.merge.error_conflict: 競合のためマージできません。先に競合を解消してください
+pulls.merge.error_failed: マージに失敗しました
+pulls.merge.error_no_changes: マージする変更がありません（既に取り込み済みです）
+pulls.merge.method_merge: 通常マージ（マージコミットを作成）
+pulls.merge.method_squash: スカッシュ（1コミットにまとめる）
+pulls.merge.submit: マージする
+pulls.merge.title: マージ
+pulls.merged_by: "{user} が {date} に {method} でマージ"
+pulls.method.merge: 通常マージ
+pulls.method.squash: スカッシュ
+pulls.need_two_branches: プルリクエストにはブランチが2つ以上必要です
+pulls.new: ＋ 新規プルリクエスト
+pulls.new.body: 本文（Markdown可・Refs #n でチケットにリンク）
+pulls.new.pr_title: タイトル
+pulls.new.source: 元ブランチ（source）
+pulls.new.target: 先ブランチ（target）
+pulls.new.title: プルリクエストの作成
+pulls.reopen: 再オープン
+pulls.review.approve: 承認
+pulls.review.approved_label: 承認しました
+pulls.review.body_placeholder: レビューコメント（任意）
+pulls.review.changes_label: 変更依頼しました
+pulls.review.request_changes: 変更依頼
+pulls.review.title: レビュー
+pulls.status.closed: クローズ
+pulls.status.merged: マージ済み
+pulls.status.open: オープン
+pulls.title: プルリクエスト
+# --- Leftover features: SSH keys / password / workflow admin / PR extras / wiki delete / repo delete ---
+nav.keys: SSHキー
+settings.password.title: パスワード変更
+settings.password.current: 現在のパスワード
+settings.password.new: 新しいパスワード（8文字以上）
+settings.password.confirm: 新しいパスワード（確認）
+settings.password.submit: パスワードを変更
+settings.notify.title: 通知
+settings.notify.email: メールアドレス
+settings.notify.enabled: 通知をメールでも受け取る
+settings.notify.note: メール送信は管理者がSMTPを設定している場合のみ有効です。サイト内通知は常に届きます。
+settings.notify.error.email: メールアドレスの形式が正しくありません。
+settings.password.error.current: 現在のパスワードが正しくありません。
+settings.password.error.short: 新しいパスワードは8文字以上にしてください。
+settings.password.error.mismatch: 確認用パスワードが一致しません。
+keys.title: SSHキー
+keys.note: Git over SSH 用の公開鍵です。登録した鍵で clone / push できます（push はプロジェクトの権限に従います）。
+keys.col.fingerprint: フィンガープリント
+keys.new: 鍵を追加
+keys.public_key: 公開鍵（ssh-ed25519 AAAA... の1行形式）
+keys.add: 登録
+keys.delete: 削除
+keys.error.invalid: 公開鍵の形式が正しくありません。
+keys.error.duplicate: その公開鍵はすでに登録されています。
+keys.error.name_required: 名前を入力してください。
+workflow.title: ワークフロー管理
+workflow.note: トラッカーとステータスは全プロジェクト共通の定義です。ここでの変更はすべてのプロジェクトに反映されます。
+workflow.trackers: トラッカー
+workflow.statuses: ステータス
+workflow.transitions: ステータス遷移
+workflow.position: 順序
+workflow.is_closed: 終了扱い
+workflow.in_use: "使用中（{count}件）のため削除できません"
+workflow.last_status: 最後の1件のため削除できません
+workflow.rename_warning: 注意：「完了」などの名前はコミット連携やAIワーカーが名前で参照しています。名前を変えると、それらの連携は新しい名前には追随しません。
+workflow.error.name_required: 名前を入力してください。
+workflow.error.duplicate_name: その名前は既に使われています。
+repo.delete: 削除
+repo.delete.title: リポジトリの削除
+repo.delete.warning: "リポジトリ「{name}」を削除します。ディスク上の bare リポジトリ、プルリクエストとそのコメント、コミット連携がすべて消え、元に戻せません。"
+repo.delete.confirm_label: "確認のためリポジトリ名「{name}」を入力してください"
+repo.delete.submit: 削除する
+pulls.reviewers: レビュアー
+pulls.reviewers.none: 指定なし
+pulls.reviewers.add_label: レビュアーを追加
+pulls.reviewers.remove: 解除
+pulls.reviewers.error.not_member: レビュアーにはプロジェクトのメンバーだけを指定できます。
+pulls.branch.title: ソースブランチの後片付け
+pulls.branch.note: "このプルリクエストはマージ済みです。ソースブランチ「{branch}」はもう不要なら削除できます。"
+pulls.branch.delete: ブランチを削除
+pulls.branch.error.not_merged: マージ済みのプルリクエストでのみブランチを削除できます。
+pulls.branch.error.default: デフォルトブランチは削除できません。
+pulls.branch.error.in_use: そのブランチを使う未完了のプルリクエストがあるため削除できません。
+pulls.branch.error.failed: ブランチの削除に失敗しました。
+wiki.delete: このページを削除
+wiki.restore: 復元する
+wiki.deleted_notice: "このページは {user} が {date} に削除しました。履歴は残っています。"
+wiki.error.deleted: 削除されたページです。復元するまで編集できません。
+nav.admin_users: ユーザー管理
+nav.admin_theme: テーマ
+nav.admin_holidays: 祝日
+nav.menu: メニュー
+nav.breadcrumb: パンくずリスト
+nav.skip_to_content: 本文へスキップ
+# --- User administration ---
+admin.users.title: ユーザー管理
+admin.users.note: アカウントの追加・編集・有効化／無効化・管理者権限・パスワード再設定を行います。無効化したアカウントは、Web・API・Git・SSHのいずれでもサインインできなくなります。
+admin.users.add_heading: ユーザーを追加
+admin.users.list_heading: ユーザー一覧
+admin.users.login: ログインID
+admin.users.display_name: 表示名
+admin.users.email: メールアドレス
+admin.users.password: 初期パスワード
+admin.users.is_admin: サイト管理者にする
+admin.users.add: 追加する
+admin.users.col.login: ログインID
+admin.users.col.display_name: 表示名
+admin.users.col.email: メール
+admin.users.col.roles: 権限
+admin.users.col.status: 状態
+admin.users.col.created: 作成日
+admin.users.role.admin: 管理者
+admin.users.role.ai: AI
+admin.users.status.active: 有効
+admin.users.status.disabled: 無効
+admin.users.self: 自分
+admin.users.enable: 有効化
+admin.users.disable: 無効化
+admin.users.grant_admin: 管理者にする
+admin.users.revoke_admin: 管理者を外す
+admin.users.edit.title: "ユーザーの編集：{login}"
+admin.users.profile.legend: プロフィール
+admin.users.locale: 言語
+admin.users.password.legend: パスワード再設定
+admin.users.password.new: 新しいパスワード
+admin.users.password.note: 再設定すると、そのアカウントの既存セッションはすべて終了します（自分のパスワードを再設定した場合は、現在のセッションだけ残ります）。
+admin.users.password.submit: パスワードを再設定
+admin.users.back: ユーザー一覧へ戻る
+admin.users.error.login_format: ログインIDの形式が正しくありません（英小文字・数字・-・_ のみ、64文字まで）。
+admin.users.error.login_taken: そのログインIDは既に使われています。
+admin.users.error.password_short: パスワードは8文字以上にしてください。
+admin.users.error.email_format: メールアドレスの形式が正しくありません。
+admin.users.error.display_name_required: 表示名を入力してください。
+admin.users.error.create_failed: ユーザーを作成できませんでした。
+admin.users.error.self_disable: 自分のアカウントは無効化できません。
+admin.users.error.self_demote: 自分の管理者権限は外せません。
+admin.users.error.last_admin: 最後に残った有効な管理者は、無効化も管理者権限の剥奪もできません。
+admin.theme.title: テーマ設定
+admin.theme.note: テーマはサーバーのテーマフォルダに配置されたものだけが選べます。Web画面からのアップロードやインストールはできません（プラグインと同じ信頼モデルです）。選んだテーマのCSSは標準のスタイルシートの後に読み込まれ、上書きできます。
+admin.theme.installed: 配置済みテーマ
+admin.theme.none: 標準テーマ（追加CSSなし）
+admin.theme.none_installed: テーマはまだ配置されていません。
+admin.theme.missing: "選択中のテーマ「{name}」が見つからないため、標準テーマで表示しています。"
+admin.theme.error.invalid: そのテーマは存在しないか、名前が不正です。
+admin.holidays.title: 祝日設定
+admin.holidays.note: 祝日はサイト全体のカレンダーです。工数一覧で土日と並んで色分けされ、名前が表示されます。APIから取得した祝日は上書きではなく日付ごとに取り込まれ、手動で登録した祝日はAPI取得では変更されません。
+admin.holidays.api_heading: 祝日APIから取得
+admin.holidays.api_url: 祝日APIのURL
+admin.holidays.fetch: 取得して設定
+admin.holidays.fetch_result: "祝日を取り込みました：追加 {added} 件、更新 {updated} 件、手動登録のため保持 {kept} 件、形式不正で除外 {rejected} 件。"
+admin.holidays.add_heading: 手動で追加
+admin.holidays.date: 日付
+admin.holidays.name: 名称
+admin.holidays.add: 追加する
+admin.holidays.list: 登録済みの祝日
+admin.holidays.empty: この年の祝日はまだ登録されていません。
+admin.holidays.source: 出所
+admin.holidays.source.api: API
+admin.holidays.source.manual: 手動
+admin.holidays.source.import: 移行
+admin.holidays.delete: 削除
+admin.holidays.prev_year: ← 前年
+admin.holidays.next_year: 翌年 →
+admin.holidays.error.url: URLは http:// または https:// で始まる必要があります。
+admin.holidays.error.fetch: "祝日の取得に失敗しました：{detail}"
+admin.holidays.error.date: 日付の形式が正しくありません。
+admin.holidays.error.name: 名称を入力してください（200文字まで）。
+
+# ---- ナレッジベース / 工数一覧 ----
+nav.kb: ナレッジベース
+search.kind_kb: ナレッジベース
+kb.index_heading: ナレッジベース
+kb.categories: カテゴリ
+kb.categories_empty: カテゴリはまだありません。
+kb.recent_articles: 最近更新された記事
+kb.articles_empty: 記事はまだありません。
+kb.articles: 記事
+kb.category_articles_empty: このカテゴリの記事はまだありません。
+kb.uncategorized: カテゴリなし
+kb.subcategories: サブカテゴリ
+kb.new_article: 記事を作成
+kb.new_category: カテゴリを作成
+kb.edit_category: カテゴリを編集
+kb.edit_article: 記事を編集
+kb.delete_category: カテゴリを削除
+kb.delete_category_note: 削除すると、サブカテゴリはこのカテゴリの親へ移動し、記事は「カテゴリなし」になります。記事自体は削除されません。
+kb.category_name: カテゴリ名
+kb.category_description: 説明
+kb.category_parent: 親カテゴリ
+kb.parent_none: （なし＝トップレベル）
+kb.article_title: タイトル
+kb.article_category: カテゴリ
+kb.article_body: 本文
+kb.article_count: "{count} 件"
+kb.article_meta: "{author} · {date}"
+kb.version_label: "v{version}"
+kb.updated_meta: "{author} が {date} に更新"
+kb.history_heading: "履歴：{title}"
+kb.back_to_article: 記事に戻る
+kb.version_notice: "これは v{version}（{author} · {date}）の表示です。現在の版ではありません。"
+kb.rollback_comment: "v{version} へロールバック"
+kb.error.name_required: カテゴリ名を入力してください
+kb.error.name_too_long: カテゴリ名は100文字以内にしてください
+kb.error.name_duplicate: 同じ親カテゴリの下に同名のカテゴリがあります
+kb.error.category_invalid: カテゴリの指定が不正です
+kb.error.parent_cycle: カテゴリの階層が循環します
+kb.error.title_required: タイトルを入力してください
+kb.error.title_too_long: タイトルは200文字以内にしてください
+kb.error.title_duplicate: 同じタイトルの記事がすでにあります
+kb.error.create_failed: 作成に失敗しました
+kb.error.update_failed: 更新に失敗しました
+sheet.title: 工数一覧
+sheet.heading: "{month} の工数一覧"
+sheet.link_from_report: 月次の工数一覧（タイムシート）で見る
+sheet.back_to_report: 工数レポートに戻る
+sheet.prev_month: ← 前月
+sheet.next_month: 翌月 →
+sheet.empty: この月の工数記録はありません。
+sheet.weekdays: "日,月,火,水,木,金,土"
+sheet.by_issue: チケット別集計
+sheet.issue_col: チケット
+sheet.holidays_heading: この月の祝日：
+sheet.details: 明細
+sheet.daily_memos: 日次メモ
+sheet.col.memo: メモ
+sheet.csv_download: CSVダウンロード
+nav.project_menu: プロジェクトメニュー
+project.tab.overview: 概要
+project.settings.workflow_note: トラッカー・ステータス・状態遷移の定義はワークフロー管理で編集します（全プロジェクト共通の設定です）。
+repo.search: コード検索
+settings.replies: 保存済み返信
+pulls.draft.badge: ドラフト
+pulls.draft.create_label: ドラフトとして作成
+pulls.draft.to_ready: レビュー準備完了
+pulls.draft.to_draft: ドラフトに戻す
+pulls.draft.note: このPRはドラフトです。マージはできません。
+pulls.merge.error_draft: ドラフトのPRはマージできません
+pulls.merge.error_approvals: 承認が不足しているためマージできません
+pulls.merge.approvals: "承認 {have} / {need}"
+pulls.merge.approvals_ok: 承認条件を満たしています
+pulls.auto_merge.arm: 承認が揃ったら自動マージ
+pulls.auto_merge.armed: "自動マージ予約中（承認が揃うと {method} でマージされます。予約者: {user}）"
+pulls.auto_merge.cancel: 予約を取り消す
+pulls.auto_merge.failed_note: "自動マージに失敗したため予約を取り消しました（{reason}）"
+pulls.template.title: PRテンプレート
+pulls.template.note: 新規PRの説明欄の初期値です。空にするとテンプレートなしになります。
+pulls.merge_rules.title: マージ承認ルール
+pulls.merge_rules.note: リポジトリごとに、マージに必要な承認数を指定します（0で無条件）。PR作成者本人の承認は数えません。
+pulls.merge_rules.required: 必要な承認数
+pulls.review.since_banner: "前回レビュー以降に {count} 件のコミットが追加されています"
+pulls.review.since_view: 前回レビュー以降の差分を見る
+pulls.review.since_title: "前回レビュー以降の差分（{from} → {to}）"
+pulls.review.since_none: 前回レビュー以降の変更はありません
+pulls.review.full_view: PR全体の差分に戻る
+pulls.diff.summary: "{files} ファイル変更、{additions} 行追加、{deletions} 行削除"
+pulls.diff.large_folded: 大きなファイルは初期状態で折りたたまれています
+pulls.diff.show_changes: 変更行だけ表示
+pulls.diff.show_all: 全行表示（前後文脈つき）
+code_search.title: コード検索
+code_search.query: 検索文字列
+code_search.branch: ブランチ
+code_search.fixed: 固定文字列として検索
+code_search.icase: 大文字小文字を区別しない
+code_search.submit: 検索
+code_search.total: "{count} 件ヒット"
+code_search.showing: "上限のため先頭 {shown} 件を表示しています"
+code_search.none: 一致する行はありません
+code_search.error: "検索できませんでした: {message}"
+code_search.hint: 正規表現で検索します（固定文字列も選べます）。対象は選択したブランチのツリー全体です。
+code_search.path: パス
+code_search.line: 行
+code_search.provider.title: "定義候補（プラグイン: {name}）"
+code_search.provider.definition: 定義候補
+code_search.provider.heuristic_note: 注意：この候補はパターン照合による推測です。同名の別物や、定義でない出現が混ざることがあります。
+code_search.provider.index_stale: "インデックスはコミット {index} 時点のものです（検索対象は {target}）。新しい定義はまだ反映されていない場合があります。"
+code_search.provider.index_fresh: "インデックスは検索対象と同じコミットで作成されています（{date}）。"
+code_search.provider.index_same: インデックスは検索対象と同じコミットのものです。
+code_search.provider.index_unknown: インデックスの作成時点は不明です。
+code_search.provider.none: 定義候補は見つかりませんでした。
+admin.plugins.title: プラグイン許可
+admin.plugins.intro: プロバイダ型プラグイン（provides を宣言したプラグイン）は、ここでサイト管理者が許可して初めて、各プロジェクトで有効化できるようになります。許可はサイト全体に効きます。
+admin.plugins.plugin: プラグイン
+admin.plugins.provides: 提供する能力
+admin.plugins.accuracy: 精度
+admin.plugins.allowed: プロバイダとして許可
+admin.plugins.not_provider: （イベント型のみ）
+admin.plugins.accuracy.heuristic: 推測（heuristic）
+admin.plugins.accuracy.exact: 正確（exact）
+todo.title: 自分宛て
+todo.empty: 自分宛ての未対応はありません
+todo.reason.assigned: 担当
+todo.reason.review: レビュー依頼
+todo.reason.mention: メンション
+todo.dismiss: 完了
+
+# ---- 通知センター ----
+notifications.title: 通知
+notifications.empty: 通知はまだありません
+notifications.mark_all_read: すべて既読にする
+notifications.kind.mention: メンション
+notifications.kind.assigned: 担当割当
+notifications.kind.review: レビュー依頼
+notifications.kind.ci: CI結果
+notifications.kind.status: 状態変更
+replies.title: 保存済み返信
+replies.note: コメント欄で呼び出せる個人用の定型文です。
+replies.name: タイトル
+replies.body: 本文
+replies.add: 返信を追加
+replies.empty: 保存済み返信はまだありません
+replies.insert: 挿入
+replies.choose: 保存済み返信…
+replies.error.title_required: タイトルを入力してください
+replies.error.body_required: 本文を入力してください
+nav.admin_runners: CIランナー
+nav.admin_webhooks: 既定Webhook
+nav.admin_site: サイト設定
+nav.admin_plugins: プラグイン許可
+nav.admin_maintenance: リポジトリ保守
+ci.title: パイプライン
+ci.status.pending: 実行待ち
+ci.status.running: 実行中
+ci.status.success: 成功
+ci.status.failed: 失敗
+ci.status.canceled: キャンセル
+ci.status.skipped: スキップ
+ci.status.error: 設定エラー
+ci.event.push: push
+ci.event.pr: "PR #{number}"
+ci.event.manual: 手動
+ci.col.number: 番号
+ci.col.status: 状態
+ci.col.event: きっかけ
+ci.col.branch: ブランチ
+ci.col.commit: コミット
+ci.col.actor: 実行者
+ci.col.created: 作成
+ci.col.duration: 所要時間
+ci.col.job: ジョブ
+ci.col.exit_code: 終了コード
+ci.empty: パイプラインはまだありません
+ci.empty_note: リポジトリ直下に .okuninushi-ci.yml を置いて push すると、ここに実行結果が並びます。
+ci.manual.title: 手動実行
+ci.manual.branch: ブランチ
+ci.manual.run: 実行
+ci.manual.created: パイプラインを作成しました
+ci.manual.no_config: そのコミットには .okuninushi-ci.yml がありません
+ci.manual.no_jobs: そのブランチに一致するジョブがないか、同じパイプラインが実行待ちです
+ci.detail.title: "パイプライン #{number}"
+ci.config_snapshot: 設定ファイル（実行時点）
+ci.rerun: 再実行
+ci.cancel: キャンセル
+ci.log.title: ログ
+ci.log.download: ダウンロード
+ci.log.full: 全体表示
+ci.log.running: 実行中です。新しい出力は再読み込みで表示されます。
+ci.log.reload: 再読み込み
+ci.log.expired: ログファイルは保持期間（90日）を過ぎたため削除されました。
+ci.checks.title: CIチェック
+ci.checks.not_run: まだ実行されていません
+ci.vars.title: CI/CD 変数
+ci.vars.note: パイプラインのジョブへ環境変数として渡します。値は保存後に再表示されません（編集は値の再入力）。マスクを有効にした値はログに表示されません。保護つきの変数は、デフォルトブランチへの push／手動実行のときだけ渡されます。
+ci.vars.col.key: キー
+ci.vars.col.updated: 更新
+ci.vars.value: 値
+ci.vars.masked: マスク
+ci.vars.protected: 保護
+branch_protection.no_direct_push: デフォルトブランチへの直接pushを禁止
+branch_protection.no_force_push: force pushを禁止
+branch_protection.note: 有効にしたリポジトリでは、push の経路（HTTP／SSH）を問わずルールを強制します。PRのマージはサーバー側の処理なのでブロックされません。AIアカウント向けの既定ブランチ制限とは独立した、人間向けの設定です。締め出された場合はここで両方のチェックを外せば即座に解除できます。
+branch_protection.title: ブランチ保護
+ci.required.title: CI必須（マージ条件）
+ci.required.note: 有効にしたリポジトリでは、PRのマージに「そのコミットでの最新パイプラインが成功」が必要になります。.okuninushi-ci.yml の無いコミットには適用されません。
+ci.required.label: マージにCI成功を必須にする
+ci.runners.title: CIランナー
+ci.runners.note: ランナーはCIジョブを実行する外部PC上のプログラムです。登録はプラグインの設置と同じ信頼判断です（CIは push できる人の任意のシェルコマンドをランナーのホストで実行します）。トークンは登録時に一度だけ表示されます。
+ci.runners.add: ランナーを登録
+ci.runners.empty: ランナーはまだ登録されていません
+ci.runners.never: 未接続
+ci.runners.online: オンライン
+ci.runners.offline: オフライン
+ci.runners.col.name: 名前
+ci.runners.col.description: 説明
+ci.runners.col.state: 状態
+ci.runners.col.last_seen: 最終接続
+ci.runners.col.projects: 対象プロジェクト
+ci.runners.projects.all: 全プロジェクト
+ci.runners.projects.save: 対象を保存
+ci.runners.projects.note: 対象プロジェクトを限定すると、そのランナーは選んだプロジェクトのジョブだけを受け取ります。何も選ばなければ全プロジェクトが対象です。
+ci.runners.pending_jobs: "待ちジョブ（全プロジェクト）: {count} 件"
+ci.artifacts.title: 成果物（アーティファクト）
+ci.artifacts.col.name: ファイル
+ci.artifacts.col.size: サイズ
+ci.artifacts.col.expires: 期限
+ci.runners.issued: "ランナー「{name}」のトークン"
+ci.runners.issued_note: このトークンは一度だけ表示されます。ランナー側の設定ファイル（runner.json）に貼り付けてください。
+ci.auto_merge.done_note: CI 成功により自動マージしました。
+ci.auto_merge.failed_note: 自動マージを取り消しました（CIが失敗しました）。
+pulls.merge.error_ci_pending: CIが必須ですが、このコミットのパイプラインがまだ成功していません。
+pulls.merge.error_ci_failed: CIが必須ですが、このコミットの最新パイプラインが成功していません。
+# Hardening: site settings, git maintenance, TOTP
+admin.site.title: サイト設定
+admin.site.env_disabled: 環境変数 OKUNINUSHI_ALLOW_REGISTRATION で登録が無効化されているため、この設定に関わらず登録はできません。
+admin.site.registration.legend: ユーザー登録
+admin.site.registration.label: 新規登録を受け付ける
+admin.site.registration.note: 止めると、登録画面と登録の送信が丁寧な案内文で断られるようになります。既存ユーザーのログインには影響しません。
+admin.site.smtp.legend: メール通知（SMTP）
+admin.site.smtp.host: SMTPホスト
+admin.site.smtp.port: ポート
+admin.site.smtp.security: 暗号化
+admin.site.smtp.security.none: なし
+admin.site.smtp.security.tls: 暗黙のTLS（SMTPS）
+admin.site.smtp.from: 送信元アドレス
+admin.site.smtp.username: ユーザー名
+admin.site.smtp.password: パスワード
+admin.site.smtp.password_set: 設定済み（空欄のままなら変更しません）
+admin.site.smtp.password_unset: 未設定
+admin.site.smtp.note: ホストが空の間はメール送信自体が無効です。送信は、個人設定でアドレスを登録し有効化したユーザーにだけ行われます。
+admin.site.smtp.error.port: ポートは1〜65535の数値で入力してください。
+admin.maintenance.title: リポジトリ保守
+admin.maintenance.note: 各リポジトリへ commit-graph の書き込みと軽量な gc（--auto）を実行します。push のあと一定間隔（既定24時間）でも自動で相乗り実行され、実行結果は下の監査ログに残ります。
+admin.maintenance.run: 今すぐ実行
+admin.maintenance.run_all: すべて実行
+admin.maintenance.never: 未実行
+admin.maintenance.done: 保守を実行しました。
+admin.maintenance.log: 実行ログ（監査）
+admin.maintenance.ok: 成功
+admin.maintenance.failed: 失敗
+admin.maintenance.actor_auto: 自動
+admin.maintenance.col.repo: リポジトリ
+admin.maintenance.col.last: 最終実行
+admin.maintenance.col.when: 日時
+admin.maintenance.col.kind: 種別
+admin.maintenance.col.result: 結果
+admin.maintenance.col.actor: 実行者
+admin.maintenance.col.detail: 詳細
+totp.title: 二要素認証（TOTP）
+totp.settings_link: 設定する
+totp.status.on: 有効です
+totp.status.off: 無効です
+totp.setup.begin: セットアップを開始
+totp.setup.note: 認証アプリ（TOTP対応）に下の秘密キーを登録し、表示される6桁のコードで確認してください。秘密キーはこの設定中だけ表示されます。
+totp.setup.confirm: 確認して有効化
+totp.challenge.title: 二要素認証
+totp.challenge.note: 認証アプリに表示される6桁のコードを入力してください。リカバリコードでもログインできます。
+totp.challenge.code: コード
+totp.challenge.submit: 確認
+totp.challenge.error: コードが正しくありません。
+totp.recovery.title: リカバリコード
+totp.recovery.note: 認証アプリを使えなくなったときの予備コードです。この画面で一度だけ表示されます。安全な場所に保管してください（再表示はできません）。
+totp.disable.title: 二要素認証を無効化
+totp.disable.submit: 無効化する
+totp.disable.error: パスワードまたはコードが正しくありません。
+automation.title: 自動遷移ルール
+automation.note: PRのマージやCIの成功をきっかけに、紐付くチケットのステータスを自動で進めるルールです。ルールは登録順に適用され、適用はチケットの履歴に「自動遷移」として残ります。ブランチを空にすると全ブランチが対象です。
+automation.col.trigger: トリガー
+automation.col.transition: 遷移
+automation.col.branch: ブランチ
+automation.trigger.pr_merged: PRがマージされたとき
+automation.trigger.ci_success: CIが成功したとき
+automation.from: 遷移元
+automation.to: 遷移先
+automation.from_any: すべて
+automation.branch_any: （すべて）
+automation.error.trigger_invalid: トリガーが正しくありません。
+automation.error.status_invalid: 遷移元のステータスが正しくありません。
+automation.error.same_status: 遷移元と遷移先が同じです。
+automation.error.to_required: 遷移先のステータスを選んでください。
+automation.failure.title: CI失敗時のチケット自動起票
+automation.failure.note: パイプラインが失敗（またはエラー）で終わったとき、このプロジェクトにチケットを自動で1件だけ起票します。担当者はパイプラインを動かした人（pushした人）になります。
+automation.failure.label: CIが失敗したらチケットを自動起票する
+webhook.title: Webhook
+webhook.note: イベントが起きたら指定URLへJSONをPOSTします。署名（HMAC-SHA256）はシークレットを設定したときだけ送ります。配信は非同期で、結果は各Webhookの「配信履歴」で確認・再送できます（自動リトライはありません）。
+webhook.name: 名前
+webhook.url: URL
+webhook.secret: シークレット
+webhook.secret.note: （任意）署名に使います
+webhook.secret.keep_note: 空欄にすると現在のシークレットを保持します
+webhook.events: イベント
+webhook.active: 有効
+webhook.test: テスト送信
+webhook.deliveries: 配信履歴
+webhook.redeliver: 再送
+webhook.event.issue_created: チケット作成
+webhook.event.issue_updated: チケット更新
+webhook.event.pull_request_created: PR作成
+webhook.event.pull_request_merged: PRマージ
+webhook.event.push: Push
+webhook.event.ci_completed: CI完了
+webhook.error.name_required: 名前を入力してください。
+webhook.error.url_required: URLを入力してください。
+webhook.error.url_invalid: URLは http:// または https:// で始まる形にしてください（認証情報入りのURLは使えません）。
+webhook.error.events_required: イベントを1つ以上選んでください。
+webhook.error.save_failed: 保存に失敗しました。
+webhook.site.title: 既定Webhook
+webhook.site.note: ここで登録したWebhookは、新しいプロジェクトが作られるたびにそのプロジェクトへコピーされます。コピーはその時点の写しで、後からここを変えても既存プロジェクトには反映されません。
+webhook.delivery.title: 配信履歴: {name}
+webhook.delivery.time: 日時
+webhook.delivery.event: イベント
+webhook.delivery.status: 状態
+webhook.delivery.code: 応答
+webhook.delivery.duration: 所要時間
+webhook.delivery.payload: ペイロード
+webhook.delivery.none: まだ配信がありません。
+webhook.delivery.queued: 送信待ち
+webhook.delivery.success: 成功
+webhook.delivery.failed: 失敗

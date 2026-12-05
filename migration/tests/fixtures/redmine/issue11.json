@@ -1,0 +1,34 @@
+{
+ "issue": {
+  "id": 11,
+  "journals": [
+   {
+    "created_on": "2024-02-01T10:00:00Z",
+    "details": [],
+    "id": 1,
+    "notes": "Looking into it.",
+    "user": {
+     "id": 4,
+     "name": "Dave D"
+    }
+   },
+   {
+    "created_on": "2024-02-01T11:00:00Z",
+    "details": [
+     {
+      "name": "status_id",
+      "new_value": "2",
+      "old_value": "1",
+      "property": "attr"
+     }
+    ],
+    "id": 2,
+    "notes": "",
+    "user": {
+     "id": 3,
+     "name": "Carol C"
+    }
+   }
+  ]
+ }
+}

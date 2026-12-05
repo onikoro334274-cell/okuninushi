@@ -1,0 +1,111 @@
+/* Linear Dark — sample theme.
+   Tokens follow the Linear DESIGN.md reference
+   (Linear 風のデザイン定義): near-black
+   backgrounds (#08090A), elevated surfaces (#0F1011 / #191A1B),
+   the signature indigo primary (#5E6AD2), Inter typography,
+   small-to-medium radii (6/8/12px) and a compact, high-density
+   feel. Loaded after the base stylesheet (app.css), so it only
+   overrides variables and the components that hardcode colors. */
+
+:root{
+  --ink:#F7F8F8;
+  --text:#D0D6E0;
+  --muted:#8A8F98;
+  --faint:#62666D;
+  --border:#23252A;
+  --border-strong:#34343A;
+  --surface:#0F1011;
+  --hover:#191A1B;
+  --accent:#5E6AD2;
+  --accent-dark:#828DF8;
+  --brand:#5E6AD2;
+  --header-bg:#0F1011;
+  --red:#EB5757;
+  --green:#4CB782;
+  --sans:"Inter",system-ui,-apple-system,BlinkMacSystemFont,
+    "Segoe UI",Roboto,"Helvetica Neue",Arial,"Hiragino Kaku Gothic ProN",
+    "Hiragino Sans","Noto Sans JP",Meiryo,sans-serif;
+  --mono:"Berkeley Mono","JetBrains Mono","SF Mono",Menlo,Consolas,monospace;
+}
+
+body{background:#08090A}
+::selection{background:rgba(94,106,210,.45)}
+
+/* Density: Linear is compact — tighter rows, controls and cards. */
+table.list th,table.list td{padding:5px 10px;font-size:13.5px}
+button{padding:5px 12px;border-radius:6px}
+.btn-primary{padding:5px 14px}
+input,select,textarea{border-radius:6px;padding:4px 8px}
+fieldset{border-radius:12px}
+.card,.filters,.blankslate{border-radius:12px}
+.sidebar nav a{padding:5px 10px;border-radius:6px}
+
+/* chrome: a flat near-black topbar instead of the aubergine band */
+.topbar{border-bottom:1px solid var(--border)}
+.topbar-right a{color:#D0D6E0}
+.sidebar{background:#0B0C0E}
+.sidebar nav a.active{background:rgba(94,106,210,.20);color:#F7F8F8;font-weight:600}
+.side-sep{border-top-color:var(--border)}
+.side-head{color:var(--faint)}
+
+/* form controls */
+input,select,textarea{background:#191A1B}
+input:focus,select:focus,textarea:focus{
+  border-color:#5E6AD2;box-shadow:0 0 0 3px rgba(94,106,210,.30);
+}
+button:disabled:hover,input[type="submit"]:disabled:hover{background:#191A1B}
+select:disabled{background:#191A1B}
+
+code{background:#191A1B}
+pre{background:#0F1011;border:1px solid var(--border)}
+
+/* markdown body */
+.md-body blockquote{border-left-color:#34343A;color:var(--muted)}
+.md-body hr{border-top-color:var(--border)}
+.md-body table th,.md-body table td{border-color:var(--border)}
+.md-body table tr:nth-child(even) td{background:rgba(255,255,255,.02)}
+.md-body pre.md-mermaid{background:#0F1011}
+
+/* tables / lists */
+table.list th{background:#0F1011}
+table.list tr:nth-child(even) td{background:rgba(255,255,255,.02)}
+table.list tr:hover td{background:rgba(255,255,255,.045)}
+.blankslate{background:#0F1011}
+.auth-card{background:#0F1011;box-shadow:0 8px 30px rgba(0,0,0,.5)}
+.warn{background:#3A2F10;border-color:#6B5518;color:#F2C94C}
+.journal{border-left-color:var(--border)}
+
+/* badges */
+.badge{background:#191A1B;color:#D0D6E0;border-color:#34343A}
+.badge.st-open{background:rgba(94,106,210,.22);color:#B9C0F5;border-color:#3D4480}
+.badge.st-closed{background:#191A1B;color:#8A8F98;border-color:#34343A}
+.badge.ci-success{background:rgba(76,183,130,.16);color:#4CB782;border-color:#2C5B40}
+.badge.ci-failed{background:rgba(235,87,87,.14);color:#EB5757;border-color:#6E3434}
+.badge.ci-running{background:rgba(94,106,210,.20);color:#B9C0F5;border-color:#3D4480}
+.badge.ci-muted{background:#191A1B;color:#8A8F98;border-color:#34343A}
+.badge.draft{background:rgba(242,201,76,.13);color:#F2C94C;border-color:#6B5518}
+.badge.pri-4{background:rgba(235,87,87,.14);color:#EB5757;border-color:#6E3434}
+.badge.pri-3{background:rgba(242,201,76,.13);color:#F2C94C;border-color:#6B5518}
+.badge.pri-1{color:var(--faint)}
+.badge.ai{background:rgba(94,106,210,.22);color:#B9C0F5;border-color:#3D4480}
+
+/* kanban */
+.kb-card{background:#191A1B;box-shadow:0 1px 2px rgba(0,0,0,.5)}
+.kb-col.kb-over{background:rgba(94,106,210,.16)}
+.kb-col.kb-warn{background:rgba(235,87,87,.12)}
+
+/* gantt */
+.gt-row{border-top-color:#23252A}
+.gt-label{border-right-color:var(--border)}
+.gt-month{border-left-color:#34343A}
+.gt-bar{background:rgba(94,106,210,.35);border-color:#5E6AD2}
+.gt-bar.gt-parent{background:#26272B;border-color:#4A4D55}
+.gt-bar.gt-parent .gt-fill{background:#8A8F98}
+.gt-bar.gt-closed{background:#1D1E21;border-color:#34343A}
+.gt-bar.gt-closed .gt-fill{background:#62666D}
+
+/* pull requests / diffs */
+table.diff tr.add{background:rgba(76,183,130,.13)}
+table.diff tr.del{background:rgba(235,87,87,.13)}
+table.diff tr.pr-lc td{background:rgba(242,201,76,.10)}
+.pr-badge{background:#191A1B}

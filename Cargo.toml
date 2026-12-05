@@ -1,0 +1,6 @@
+[workspace]
+resolver = "2"
+members = ["kunitokotachi", "okuninushi", "ukihashi", "omoikane"]
+
+[profile.release]
+opt-level = 2

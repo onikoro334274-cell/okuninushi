@@ -1,0 +1,10 @@
+[package]
+name = "kunitokotachi"
+version = "0.1.0"
+edition = "2021"
+license = "MIT"
+authors = ["onikoro334274-cell"]
+description = "kunitokotachi - a small hand-rolled HTTP/1.1 web framework on tokio (no hyper)"
+
+[dependencies]
+tokio = { version = "1", features = ["rt", "net", "io-util", "time", "sync", "macros"] }

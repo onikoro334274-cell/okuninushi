@@ -1,0 +1,21 @@
+[package]
+name = "okuninushi"
+version = "0.1.0"
+edition = "2021"
+license = "MIT"
+authors = ["onikoro334274-cell"]
+description = "Okuninushi - self-hosted Git platform with Redmine-style project management (Phase 1 MVP)"
+
+[[bin]]
+name = "okuninushi"
+path = "src/main.rs"
+
+[dependencies]
+kunitokotachi = { path = "../kunitokotachi" }
+omoikane = { path = "../omoikane" }
+tokio = { version = "1", features = ["full"] }
+argon2 = "0.5"
+rand = "0.8"
+sha2 = "0.10"
+base64 = "0.22"
+hex = "0.4"

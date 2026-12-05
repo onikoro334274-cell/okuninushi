@@ -1,0 +1,17 @@
+[package]
+name = "ukihashi"
+version = "0.1.0"
+edition = "2021"
+license = "MIT"
+authors = ["onikoro334274-cell"]
+description = "ukihashi - hand-rolled TLS-terminating reverse proxy for Okuninushi"
+
+[[bin]]
+name = "ukihashi"
+path = "src/main.rs"
+
+[dependencies]
+kunitokotachi = { path = "../kunitokotachi" }
+tokio = { version = "1", features = ["full"] }
+rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
+tokio-rustls = { version = "0.26", default-features = false, features = ["ring", "tls12"] }

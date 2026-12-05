@@ -1,0 +1,974 @@
+# Okuninushi locale file (English)
+# Format: one `key: value` pair per line. Lines starting with # and
+# blank lines are ignored. {name} placeholders are substituted when
+# the text is rendered. Wrap a value in "..." to keep it verbatim
+# (used for values containing a colon).
+
+# ---- Common ----
+common.add: Add
+common.all: All
+common.assignee: Assignee
+common.back: Back
+common.activity: Activity
+common.comment: Comment
+common.comment_submit: Comment
+common.create: Create
+common.date: Date
+common.delete: Delete
+common.due_date: Due date
+common.edit: Edit
+common.error: Error
+common.filter: Filter
+common.hours: Hours
+common.hours_value: {hours} h
+common.none: (none)
+common.optional: (optional)
+common.priority: Priority
+common.progress: Progress
+common.save: Save
+common.search: Search
+common.start_date: Start date
+common.status: Status
+common.subject: Subject
+common.tracker: Tracker
+common.unassigned: (unassigned)
+common.update: Update
+
+# ---- Forms (error summary) ----
+form.error_summary_heading: "{count} error(s) prevented this form from being saved"
+
+# ---- Priorities ----
+priority.1: Low
+priority.2: Medium
+priority.3: High
+priority.4: Urgent
+
+# ---- Navigation ----
+milestone.assign: Assign
+milestone.close: Close
+milestone.create: Create milestone
+milestone.description: Description
+milestone.due: "Due: {date}"
+milestone.error.name_required: Enter a name.
+milestone.none: No milestones yet.
+milestone.note: Where the Gantt chart shows each issue's schedule (start and due dates), a milestone groups issues by release and shows how much of the group is done.
+milestone.progress_value: "{closed} / {total} done ({pct}%)"
+milestone.reopen: Reopen
+milestone.status.closed: Closed
+milestone.status.open: Open
+milestone.title: Milestones
+milestone.unassigned: Unassigned
+nav.login: Log in
+nav.logout: Log out
+nav.projects: Projects
+nav.register: Sign up
+nav.settings: Settings
+nav.tokens: API tokens
+nav.notifications: Notifications
+
+# ---- Login ----
+login.error.invalid: Incorrect login ID or password.
+login.error.disabled: This account has been deactivated. Please contact a site administrator.
+login.id: Login ID
+login.password: Password
+login.rate_limited: Too many login attempts. Please wait a while and try again.
+login.submit: Log in
+login.title: Log in
+
+# ---- Registration ----
+register.display_name: Display name
+register.error.failed: Registration failed.
+register.error.format: Invalid login ID format.
+register.error.hash: Failed to process the password.
+register.error.password_short: Password must be at least 8 characters.
+register.error.taken: That login ID is already in use.
+register.id_hint: Login ID (lowercase letters, digits, -, _)
+register.password_hint: Password (at least 8 characters)
+register.submit: Sign up
+register.title: Sign up
+register.closed: Registration is currently closed. If you need an account, please contact the site administrator.
+
+# ---- Dashboard ----
+dashboard.col.description: Description
+dashboard.col.key: Key
+dashboard.col.name: Name
+dashboard.new: + New project
+dashboard.title: Projects
+dashboard.activity: Recent activity
+dashboard.activity.empty: No activity yet
+
+# ---- Project ----
+project.col.default_branch: Default branch
+project.col.display_name: Display name
+project.col.login: Login ID
+project.col.role: Role
+project.issue_counts: {total} total · {open} open
+project.issues: Issues
+project.login_id: Login ID
+project.member_add: Add member
+project.members: Members
+project.repo_create: Create repository
+project.repo_name: Repository name
+project.repos: Repositories
+project.search.placeholder: Search issues and wiki
+project.time_report: Time report
+
+# ---- Project creation ----
+project_new.description: Description
+project_new.error.failed: Failed to create the project.
+project_new.error.key: Invalid key format, or the key is a reserved word.
+project_new.error.taken: That key is already in use.
+project_new.key_hint: Key (for URL; lowercase letters, digits, -, _)
+project_new.name: Name
+project_new.title: New project
+
+# ---- Repository ----
+blob.binary: (binary file — cannot be displayed)
+blob.meta: "{lines} lines · {bytes} bytes"
+blob.comment.add: Comment on this line
+blob.comment.submit: Comment
+blob.comments.title: Line comments
+blob.comments.empty: No line comments on this file at this commit yet. Use the 💬 on a line to add one.
+blob.comments.line: Line
+commit.heading: Commit {sha}
+commit.title: Commit
+commits.col.author: Author
+commits.col.commit: Commit
+commits.col.date: Date
+commits.col.subject: Subject
+commits.title: Commits
+repo.branch_label: "Branch: {options}"
+repo.branch_go: Switch
+repo.commits: Commits
+repo.create_failed: Failed to create the repository
+repo.empty: No commits yet. Create one locally and push it.
+repo.root: Root
+repo.tree: Tree
+
+# ---- API tokens ----
+tokens.col.created: Created
+tokens.col.last_used: Last used
+tokens.col.scope: Scopes
+tokens.issue: Issue
+tokens.issued_note: "Token issued (it is shown only on this screen):"
+tokens.issued_usage: You can use it as the password for git Basic authentication.
+tokens.never_used: Never used
+tokens.new: Issue new token
+tokens.revoke: Revoke
+tokens.scope: Scope
+tokens.scope.full: Full access (read/write via API and Git)
+tokens.scope.gitonly: Git transport only (no API)
+tokens.scope.read: Read-only
+tokens.title: API tokens
+tokens.error.name_required: Enter a name.
+
+# ---- Settings ----
+settings.language: Language
+settings.language.ja: Japanese
+settings.save: Save
+settings.title: Settings
+
+# ---- Issue list ----
+issue.col.estimated: Est. (h)
+issue.col.spent: Spent (h)
+issue.due_overdue: {date} (overdue)
+issue_list.count: {count} total
+issue_list.csv: Download CSV
+issue_list.heading: Issues in {project}
+issue_list.new: + New issue
+issue_list.title: Issues
+triage.title: Triage
+triage.heading: Untriaged issues in {project}
+triage.description: Issues still in the initial status ({status}) with no assignee, oldest first. Open one and set an assignee or a status to clear it from this list. Unlike saved filters, this entry point is always fixed to these conditions.
+triage.empty: No untriaged issues. Everything has an assignee or has moved on.
+triage.link: View triage
+triage.back: Back to the issue list
+shortcuts.help_title: Keyboard shortcuts
+shortcuts.help_close: Close
+shortcuts.open_help: Open this shortcut list (press again to close)
+shortcuts.close_help: Close the help
+shortcuts.go_dashboard: Go to the dashboard
+shortcuts.go_board: Go to my board
+shortcuts.go_settings: Go to settings
+shortcuts.go_issues: Go to the project's issue list
+shortcuts.go_kanban: Go to the project's kanban board
+shortcuts.list_move: Move between rows in the issue list / triage
+shortcuts.list_open: Open the selected issue
+shortcuts.back_to_list: Back to the list from an issue / PR detail
+shortcuts.note: Shortcuts are inactive while a text field has focus. No destructive action (delete, merge, ...) is bound to a key.
+
+# ---- Issues ----
+issue.comment.quick_hint: "Line commands are available: /assign @login, /due 2026-12-31, /spend 1.5h, /close, /reopen (executed commands are removed from the comment text)"
+issue.comment.title: Add a comment
+issue.ai_activity: AI activity
+issue.commits: Related commits
+issue.description: Description
+issue.description_label: Description (Markdown allowed)
+issue.est_hours_label: Estimated hours
+issue.history: Comments & history
+issue.meta.author: Author
+issue.meta.created: Created
+issue.meta.est_hours: Estimated hours
+issue.meta.spent_hours: Spent hours
+issue.meta.updated: Updated
+issue.no_description: (no description)
+issue.no_history: No history yet.
+issue.parent_label: Parent issue
+issue.spent_with_est: {spent} h ({diff} h vs. estimate of {est} h)
+issue.time.none: No time entries yet.
+issue.time.title: Time entries
+issue_new.title: New issue
+
+# ---- Issue errors ----
+issue.error.assignee_invalid: Invalid assignee.
+issue.error.assignee_not_member: The assignee must be a project member.
+issue.error.comment_required: Please enter a comment.
+issue.error.create_failed: Failed to create the issue.
+issue.error.date_format: "Invalid date format: {value}"
+issue.error.hours_negative: "Estimated hours must be a number >= 0: {value}"
+issue.error.no_default_status: No default status data.
+issue.error.parent_cycle: Circular parent relationships are not allowed.
+issue.error.parent_invalid: Invalid parent issue.
+issue.error.parent_other_project: The parent issue must be in the same project.
+issue.error.parent_self: An issue cannot be its own parent.
+issue.error.priority_invalid: Invalid priority.
+issue.error.ratio_range: Progress must be between 0 and 100.
+issue.error.status_invalid: Invalid status.
+issue.error.subject_required: Please enter a subject.
+issue.error.tracker_invalid: Invalid tracker.
+issue.error.tracker_missing: Tracker does not exist.
+issue.error.transition: That status transition is not allowed.
+
+# ---- Issue templates, saved filters, relations ----
+relation.add: Add relation
+relation.error.duplicate: That relation already exists.
+relation.error.not_found: No issue with that number exists in this project.
+relation.error.self: An issue cannot be related to itself.
+relation.error.type_invalid: Invalid relation type.
+relation.none: No related issues.
+relation.number: Issue number
+relation.title: Related issues
+relation.type.blocked_by: Blocked by
+relation.type.blocks: Blocks
+relation.type.copied_from: Copied from
+relation.type.copied_to: Copied to
+relation.type.duplicated_by: Duplicated by
+relation.type.duplicates: Duplicates
+relation.type.relates: Related to
+relation.type_label: Relation
+saved_filter.error.name_required: A filter name is required.
+saved_filter.name: Filter name
+saved_filter.none: No saved filters yet.
+saved_filter.public: Share with the project
+saved_filter.save: Save current filter
+saved_filter.title: Saved filters
+template.all_trackers: All trackers
+template.apply: Apply
+template.auto: Automatic (default template)
+template.copy_link: Copy to a new issue
+template.error.assignee_missing: The assignee user does not exist.
+template.error.duplicate_name: A template with this name already exists in this scope.
+template.error.name_required: A template name is required.
+template.error.position_invalid: Position must be a number.
+template.global_note: Global templates are available in every project.
+template.is_default: Make default
+template.name: Template name
+template.project_note: Templates for this project only.
+template.replace_note: Applying a template replaces the values currently entered.
+template.title: Issue templates
+template.unspecified: (not set)
+
+# ---- Time tracking ----
+report.by_issue: By issue (estimated vs. spent)
+report.by_member: By member
+report.by_month: By month
+report.col.count: Entries
+report.col.diff: Diff. (h)
+report.col.member: Member
+report.col.month: Month
+report.heading: Time report for {project}
+report.page_title: Time report
+time.col.user: Recorded by
+time.error.activity_invalid: Invalid activity.
+time.error.hours_numeric: "Hours must be a number: {value}"
+time.error.hours_unit: Hours must be a positive multiple of 0.25.
+time.hours_placeholder: in 0.25 steps
+time.hours_unit_note: (in 0.25 steps)
+time.submit: Log time
+time.total: Total
+time_edit.page_title: Edit time entry
+time_edit.title: Edit time entry (#{number})
+
+# ---- Wiki ----
+wiki.attachments: Attachments
+wiki.attachment_meta: ({size} bytes · {uploader})
+wiki.col.editor: Editor
+wiki.col.version: Version
+wiki.create_with_title: Create a page with this title
+wiki.diff_heading: Diff: {title} (v{from} → v{to})
+wiki.diff_page_title: Wiki diff
+wiki.diff_prev: Diff vs. previous
+wiki.edit_heading: Edit wiki page: {title}
+wiki.edit_page_title: Edit wiki page
+wiki.embed_hint: Write <code>![[filename]]</code> in the body to embed the attachment inline.
+wiki.empty: No pages yet.
+wiki.form.body: Body (Markdown allowed)
+wiki.form.comment: Edit comment
+wiki.form.parent: Parent page
+wiki.form.title: Title
+wiki.history: History
+wiki.history_heading: History: {title}
+wiki.history_page_title: Wiki history
+wiki.index_heading: Wiki of {project}
+wiki.new: + New page
+wiki.new_heading: New wiki page
+wiki.new_page_title: New wiki page
+wiki.no_attachments: No attachments.
+wiki.not_found_body: This page does not exist yet.
+wiki.old_version_note: This is an old version (current version is {current}).
+wiki.rollback: Roll back to this version
+wiki.toc: Contents
+wiki.tree_meta: (v{version} · updated {date})
+wiki.upload: Upload
+wiki.upload_limit: (up to 10 MB)
+wiki.version_label: v{version}
+wiki.version_meta: v{version} · {author} · {date}
+wiki.version_suffix: (v{version})
+
+# ---- Wiki errors ----
+wiki.error.attachment_register_failed: Failed to register the attachment.
+wiki.error.create_failed: Failed to create the page.
+wiki.error.parent_cycle: Circular parent relationships are not allowed.
+wiki.error.parent_invalid: Invalid parent page.
+wiki.error.parent_other_project: The parent page must be in the same project.
+wiki.error.parent_self: A page cannot be its own parent.
+wiki.error.rollback_failed: Rollback failed.
+wiki.error.title_duplicate: A page with the same title already exists.
+wiki.error.title_invalid_chars: The title contains characters that cannot be used.
+wiki.error.title_required: Please enter a title.
+wiki.error.title_reserved: That title is reserved and cannot be used.
+wiki.error.title_too_long: Title must be at most 100 characters.
+wiki.error.update_failed: Failed to update the page.
+wiki.error.upload_bad_format: Invalid upload format.
+wiki.error.upload_dir_failed: Failed to create the storage directory.
+wiki.error.upload_no_file: No file selected.
+wiki.error.upload_save_failed: Failed to save the file.
+wiki.error.upload_too_large: File is too large (up to 10 MB).
+
+# ---- Search ----
+search.heading: Search in {project}
+search.no_results: No matching issues or wiki pages.
+search.title: Search
+search.wiki_result: Wiki: {title}
+search.kind_issue: Issue
+search.kind_wiki: Wiki
+
+# ---- Kanban ----
+board.card.due: Due {date}
+board.empty_column: (none)
+board.heading: Kanban for {project}
+board.my_heading: Issues assigned to me
+board.my_title: My board
+board.title: Kanban
+board.wip.label: WIP limit (per column, 0 = unlimited)
+board.wip.over: Over limit
+board.wip.save: Save settings
+nav.my_board: My board
+project.board: Kanban
+project.gantt: Gantt chart
+project.ai_settings: AI settings
+project.ai_merge_allowed: Allow AI accounts to merge pull requests
+project.ai_direct_push_allowed: Allow AI accounts to push directly to the default branch
+project.plugins: Plugins
+project.stats.open_issues: Open issues
+project.stats.open_prs: Open PRs
+project.stats.wiki_pages: Wiki pages
+project.stats.total_hours: Total hours
+project.recent_issues: Recent issues
+project.no_recent_issues: No issues yet.
+project.no_repos: No repositories yet.
+project.no_commits: No commits yet
+project.col.last_commit: Last commit
+
+# ---- Plugins (additional phase) ----
+plugins.enable: Enable for this project
+plugins.hooks: Events
+plugins.provides: Provides
+plugins.accuracy: Accuracy
+plugins.provider_not_approved: This plugin is not yet approved as a provider by a site administrator (approve it under /admin/plugins to enable it here)
+plugins.none: No plugins are installed (place them in the server's plugins directory)
+
+# ---- Gantt chart (additional phase) ----
+gantt.bar_title: "{start} - {due} ({ratio}%)"
+gantt.col.issue: Issue
+gantt.empty: No issues to display
+gantt.heading: Gantt chart for {project}
+gantt.month.1: Jan
+gantt.month.2: Feb
+gantt.month.3: Mar
+gantt.month.4: Apr
+gantt.month.5: May
+gantt.month.6: Jun
+gantt.month.7: Jul
+gantt.month.8: Aug
+gantt.month.9: Sep
+gantt.month.10: Oct
+gantt.month.11: Nov
+gantt.month.12: Dec
+gantt.month_label: "{month} {year}"
+gantt.next_month: Next month
+gantt.no_dates: Issues without dates ({count})
+gantt.prev_month: Previous month
+gantt.title: Gantt chart
+gantt.today: Today
+
+# ---- Branches ----
+branches.col.branch: Branch
+branches.col.date: Date
+branches.col.latest: Latest commit
+branches.default: default
+branches.empty: No branches yet
+branches.heading: Branches
+branches.new_pr: New PR
+branches.title: Branches
+repo.branches: Branches
+repo.pulls: Pull requests
+
+# ---- Pull requests ----
+issue.pulls: Related pull requests
+pulls.close: Close
+pulls.col.author: Author
+pulls.col.branches: Branches
+pulls.col.comments: Comments
+pulls.col.created: Created
+pulls.col.number: "#"
+pulls.col.title: Title
+pulls.comment.add_file: Comment on file
+pulls.comment.add_line: Comment on line
+pulls.comment.cancel: Cancel
+pulls.comment.file_target: "File comment on {path}"
+pulls.comment.line_target: "Comment on {path} line {line}"
+pulls.create: Create
+pulls.detail.conversation: Comments & reviews
+pulls.detail.diff: Changes
+pulls.detail.linked_issues: Linked issues
+pulls.detail.no_comments: No comments yet
+pulls.detail.no_diff: No changes to show
+pulls.empty: No pull requests
+pulls.error.branch_missing: Branch does not exist
+pulls.error.create_failed: Failed to create the pull request
+pulls.error.duplicate: An open pull request already exists for this branch pair
+pulls.error.no_changes: There are no changes against the target branch
+pulls.error.not_open: This pull request is not open
+pulls.error.same_branch: Source and target branches are the same
+pulls.error.title_required: Please enter a title
+pulls.error.verdict_invalid: Invalid review verdict
+pulls.filter.all: All
+pulls.heading: Pull requests
+pulls.merge.ai_forbidden: AI accounts cannot merge (merging is for human users only)
+pulls.merge.ai_disabled: Merging by AI accounts is disabled for this project
+pulls.merge.error_conflict: Cannot merge because of conflicts. Please resolve the conflicts first
+pulls.merge.error_failed: Merge failed
+pulls.merge.error_no_changes: Nothing to merge (already up to date)
+pulls.merge.method_merge: Normal merge (create a merge commit)
+pulls.merge.method_squash: Squash (combine into a single commit)
+pulls.merge.submit: Merge
+pulls.merge.title: Merge
+pulls.merged_by: "Merged by {user} on {date} via {method}"
+pulls.method.merge: normal merge
+pulls.method.squash: squash
+pulls.need_two_branches: A pull request needs at least two branches
+pulls.new: + New pull request
+pulls.new.body: Body (Markdown allowed; Refs #n links to an issue)
+pulls.new.pr_title: Title
+pulls.new.source: Source branch
+pulls.new.target: Target branch
+pulls.new.title: New pull request
+pulls.reopen: Reopen
+pulls.review.approve: Approve
+pulls.review.approved_label: Approved
+pulls.review.body_placeholder: Review comment (optional)
+pulls.review.changes_label: Requested changes
+pulls.review.request_changes: Request changes
+pulls.review.title: Review
+pulls.status.closed: Closed
+pulls.status.merged: Merged
+pulls.status.open: Open
+pulls.title: Pull requests
+# --- Leftover features: SSH keys / password / workflow admin / PR extras / wiki delete / repo delete ---
+nav.keys: SSH keys
+settings.password.title: Change password
+settings.password.current: Current password
+settings.password.new: New password (at least 8 characters)
+settings.password.confirm: New password (confirm)
+settings.password.submit: Change password
+settings.notify.title: Notifications
+settings.notify.email: Email address
+settings.notify.enabled: Also send notifications by email
+settings.notify.note: Email delivery works only when an administrator has configured SMTP. In-site notifications always arrive.
+settings.notify.error.email: That email address does not look valid.
+settings.password.error.current: The current password is incorrect.
+settings.password.error.short: The new password must be at least 8 characters.
+settings.password.error.mismatch: The confirmation does not match the new password.
+keys.title: SSH keys
+keys.note: Public keys for Git over SSH. A registered key can clone and push (push follows your project role).
+keys.col.fingerprint: Fingerprint
+keys.new: Add a key
+keys.public_key: Public key (one-line form: ssh-ed25519 AAAA...)
+keys.add: Add
+keys.delete: Delete
+keys.error.invalid: The public key format is not valid.
+keys.error.duplicate: That public key is already registered.
+keys.error.name_required: Enter a name.
+workflow.title: Workflow administration
+workflow.note: Trackers and statuses are site-wide definitions shared by every project. Changes here apply to all projects.
+workflow.trackers: Trackers
+workflow.statuses: Statuses
+workflow.transitions: Status transitions
+workflow.position: Position
+workflow.is_closed: Closed
+workflow.in_use: "In use ({count} issues) — cannot be deleted"
+workflow.last_status: Cannot delete the last remaining status
+workflow.rename_warning: "Note: integrations such as commit linking and the AI worker refer to statuses like the completed status by name. Renaming a status does not update those integrations."
+workflow.error.name_required: Enter a name.
+workflow.error.duplicate_name: That name is already in use.
+repo.delete: Delete
+repo.delete.title: Delete repository
+repo.delete.warning: "This deletes the repository '{name}': the on-disk bare repository, its pull requests and comments, and its commit links. This cannot be undone."
+repo.delete.confirm_label: "Type the repository name '{name}' to confirm"
+repo.delete.submit: Delete repository
+pulls.reviewers: Reviewers
+pulls.reviewers.none: None assigned
+pulls.reviewers.add_label: Add a reviewer
+pulls.reviewers.remove: Remove
+pulls.reviewers.error.not_member: Only project members can be assigned as reviewers.
+pulls.branch.title: Source branch cleanup
+pulls.branch.note: "This pull request is merged. The source branch '{branch}' can be deleted if it is no longer needed."
+pulls.branch.delete: Delete branch
+pulls.branch.error.not_merged: Only a merged pull request's branch can be deleted here.
+pulls.branch.error.default: The default branch cannot be deleted.
+pulls.branch.error.in_use: Another open pull request still uses that branch.
+pulls.branch.error.failed: Failed to delete the branch.
+wiki.delete: Delete this page
+wiki.restore: Restore
+wiki.deleted_notice: "This page was deleted by {user} on {date}. Its history is preserved."
+wiki.error.deleted: This page is deleted. Restore it before editing.
+nav.admin_users: Users
+nav.admin_theme: Theme
+nav.admin_holidays: Holidays
+nav.menu: Menu
+nav.breadcrumb: Breadcrumb
+nav.skip_to_content: Skip to content
+# --- User administration ---
+admin.users.title: User administration
+admin.users.note: Create and edit accounts, activate or deactivate them, grant or revoke administrator rights, and reset passwords. A deactivated account cannot sign in anywhere: web, API, Git or SSH.
+admin.users.add_heading: Add a user
+admin.users.list_heading: Users
+admin.users.login: Login ID
+admin.users.display_name: Display name
+admin.users.email: Email address
+admin.users.password: Initial password
+admin.users.is_admin: Make this user a site administrator
+admin.users.add: Add user
+admin.users.col.login: Login ID
+admin.users.col.display_name: Display name
+admin.users.col.email: Email
+admin.users.col.roles: Roles
+admin.users.col.status: Status
+admin.users.col.created: Created
+admin.users.role.admin: Admin
+admin.users.role.ai: AI
+admin.users.status.active: Active
+admin.users.status.disabled: Disabled
+admin.users.self: you
+admin.users.enable: Activate
+admin.users.disable: Deactivate
+admin.users.grant_admin: Make admin
+admin.users.revoke_admin: Remove admin
+admin.users.edit.title: "Edit user: {login}"
+admin.users.profile.legend: Profile
+admin.users.locale: Language
+admin.users.password.legend: Reset password
+admin.users.password.new: New password
+admin.users.password.note: Resetting signs the account out everywhere (when you reset your own password here, only your current session is kept).
+admin.users.password.submit: Reset password
+admin.users.back: Back to the user list
+admin.users.error.login_format: Invalid login ID format (lowercase letters, digits, - and _ only, up to 64 characters).
+admin.users.error.login_taken: That login ID is already in use.
+admin.users.error.password_short: The password must be at least 8 characters.
+admin.users.error.email_format: That email address does not look valid.
+admin.users.error.display_name_required: Please enter a display name.
+admin.users.error.create_failed: The user could not be created.
+admin.users.error.self_disable: You cannot deactivate your own account.
+admin.users.error.self_demote: You cannot remove your own administrator rights.
+admin.users.error.last_admin: The last active administrator can neither be deactivated nor demoted.
+admin.theme.title: Theme settings
+admin.theme.note: Only themes placed in the server's themes directory can be selected. There is no upload or install path in the web UI (the same trust model as plugins). The selected theme's CSS is loaded after the built-in stylesheet and may override it.
+admin.theme.installed: Installed themes
+admin.theme.none: Default theme (no extra CSS)
+admin.theme.none_installed: No themes are installed yet.
+admin.theme.missing: "The selected theme \"{name}\" was not found, so the default theme is being used."
+admin.theme.error.invalid: That theme does not exist, or its name is invalid.
+admin.holidays.title: Holiday settings
+admin.holidays.note: Holidays form a site-wide calendar. The timesheet colours them alongside weekends and shows their names. Holidays fetched from an API are upserted by date, never deleted, and a fetch never changes a holiday that was registered manually.
+admin.holidays.api_heading: Fetch from a holiday API
+admin.holidays.api_url: Holiday API URL
+admin.holidays.fetch: Fetch and apply
+admin.holidays.fetch_result: "Holidays imported: {added} added, {updated} updated, {kept} kept because they were registered manually, {rejected} rejected as malformed."
+admin.holidays.add_heading: Add manually
+admin.holidays.date: Date
+admin.holidays.name: Name
+admin.holidays.add: Add
+admin.holidays.list: Registered holidays
+admin.holidays.empty: No holidays are registered for this year yet.
+admin.holidays.source: Source
+admin.holidays.source.api: API
+admin.holidays.source.manual: Manual
+admin.holidays.source.import: Import
+admin.holidays.delete: Delete
+admin.holidays.prev_year: ← Previous year
+admin.holidays.next_year: Next year →
+admin.holidays.error.url: The URL must start with http:// or https://.
+admin.holidays.error.fetch: "Fetching holidays failed: {detail}"
+admin.holidays.error.date: The date format is invalid.
+admin.holidays.error.name: Enter a name (up to 200 characters).
+
+# ---- Knowledge base / timesheet ----
+nav.kb: Knowledge Base
+search.kind_kb: Knowledge Base
+kb.index_heading: Knowledge Base
+kb.categories: Categories
+kb.categories_empty: No categories yet.
+kb.recent_articles: Recently updated articles
+kb.articles_empty: No articles yet.
+kb.articles: Articles
+kb.category_articles_empty: No articles in this category yet.
+kb.uncategorized: Uncategorized
+kb.subcategories: Subcategories
+kb.new_article: New article
+kb.new_category: New category
+kb.edit_category: Edit category
+kb.edit_article: Edit article
+kb.delete_category: Delete category
+kb.delete_category_note: Deleting moves subcategories up to this category's parent and makes its articles uncategorized. The articles themselves are not deleted.
+kb.category_name: Category name
+kb.category_description: Description
+kb.category_parent: Parent category
+kb.parent_none: (none = top level)
+kb.article_title: Title
+kb.article_category: Category
+kb.article_body: Body
+kb.article_count: "{count} articles"
+kb.article_meta: "{author} · {date}"
+kb.version_label: "v{version}"
+kb.updated_meta: "updated by {author} on {date}"
+kb.history_heading: "History: {title}"
+kb.back_to_article: Back to the article
+kb.version_notice: "You are viewing v{version} ({author} · {date}), not the current version."
+kb.rollback_comment: "Roll back to v{version}"
+kb.error.name_required: Enter a category name
+kb.error.name_too_long: Keep the category name within 100 characters
+kb.error.name_duplicate: A category with this name already exists under the same parent
+kb.error.category_invalid: The category selection is invalid
+kb.error.parent_cycle: The category hierarchy would become cyclic
+kb.error.title_required: Enter a title
+kb.error.title_too_long: Keep the title within 200 characters
+kb.error.title_duplicate: An article with this title already exists
+kb.error.create_failed: Creation failed
+kb.error.update_failed: Update failed
+sheet.title: Timesheet
+sheet.heading: "Timesheet for {month}"
+sheet.link_from_report: View as a monthly timesheet
+sheet.back_to_report: Back to the time report
+sheet.prev_month: ← Previous month
+sheet.next_month: Next month →
+sheet.empty: No time entries in this month.
+sheet.weekdays: "Sun,Mon,Tue,Wed,Thu,Fri,Sat"
+sheet.by_issue: By issue
+sheet.issue_col: Issue
+sheet.holidays_heading: "Holidays this month:"
+sheet.details: Details
+sheet.daily_memos: Daily memos
+sheet.col.memo: Memo
+sheet.csv_download: Download CSV
+nav.project_menu: Project menu
+project.tab.overview: Overview
+project.settings.workflow_note: Tracker, status and transition definitions are edited in workflow administration (settings shared by all projects).
+repo.search: Code search
+settings.replies: Saved replies
+pulls.draft.badge: Draft
+pulls.draft.create_label: Create as draft
+pulls.draft.to_ready: Ready for review
+pulls.draft.to_draft: Convert to draft
+pulls.draft.note: This pull request is a draft and cannot be merged.
+pulls.merge.error_draft: Draft pull requests cannot be merged
+pulls.merge.error_approvals: Not enough approvals to merge yet
+pulls.merge.approvals: "Approvals {have} / {need}"
+pulls.merge.approvals_ok: Approval requirement met
+pulls.auto_merge.arm: Merge automatically once approvals are met
+pulls.auto_merge.armed: "Auto-merge is armed (will merge with {method} once approvals are met; armed by {user})"
+pulls.auto_merge.cancel: Cancel auto-merge
+pulls.auto_merge.failed_note: "Auto-merge failed and the reservation was cancelled ({reason})"
+pulls.template.title: Pull request template
+pulls.template.note: Used as the initial body of new pull requests. Leave empty for no template.
+pulls.merge_rules.title: Merge approval rules
+pulls.merge_rules.note: Per-repository number of approvals required before merging (0 = no requirement). The PR author's own approval does not count.
+pulls.merge_rules.required: Required approvals
+pulls.review.since_banner: "{count} commits were added since your last review"
+pulls.review.since_view: View changes since your last review
+pulls.review.since_title: "Changes since your last review ({from} -> {to})"
+pulls.review.since_none: No changes since your last review
+pulls.review.full_view: Back to the full pull request diff
+pulls.diff.summary: "{files} files changed, {additions} additions, {deletions} deletions"
+pulls.diff.large_folded: Large files start collapsed
+pulls.diff.show_changes: Show changed lines only
+pulls.diff.show_all: Show all lines (with context)
+code_search.title: Code search
+code_search.query: Search text
+code_search.branch: Branch
+code_search.fixed: Search as a literal string
+code_search.icase: Ignore case
+code_search.submit: Search
+code_search.total: "{count} matches"
+code_search.showing: "Showing the first {shown} matches (limit reached)"
+code_search.none: No matching lines
+code_search.error: "Search failed: {message}"
+code_search.hint: Searches with a regular expression (a literal mode is available). The whole tree of the selected branch is searched.
+code_search.path: Path
+code_search.line: Line
+code_search.provider.title: "Definition candidates (plugin: {name})"
+code_search.provider.definition: Definition
+code_search.provider.heuristic_note: "Note: these candidates come from pattern matching and are heuristic. Unrelated definitions with the same name, or non-definition occurrences, may be included."
+code_search.provider.index_stale: "The index was built at commit {index} (you are searching {target}); newer definitions may not be reflected yet."
+code_search.provider.index_fresh: "The index was built from the same commit you are searching (built {date})."
+code_search.provider.index_same: The index was built from the same commit you are searching.
+code_search.provider.index_unknown: The index build point is unknown.
+code_search.provider.none: No definition candidates found.
+admin.plugins.title: Plugin approval
+admin.plugins.intro: Provider plugins (those declaring "provides") can only be enabled per project after a site administrator approves them here. Approval applies site-wide.
+admin.plugins.plugin: Plugin
+admin.plugins.provides: Provides
+admin.plugins.accuracy: Accuracy
+admin.plugins.allowed: Allow as provider
+admin.plugins.not_provider: (event-only)
+admin.plugins.accuracy.heuristic: Heuristic
+admin.plugins.accuracy.exact: Exact
+todo.title: To-Do
+todo.empty: Nothing is waiting for you
+todo.reason.assigned: Assigned
+todo.reason.review: Review requested
+todo.reason.mention: Mentioned
+todo.dismiss: Done
+
+# ---- Notification center ----
+notifications.title: Notifications
+notifications.empty: No notifications yet
+notifications.mark_all_read: Mark all as read
+notifications.kind.mention: Mention
+notifications.kind.assigned: Assigned
+notifications.kind.review: Review requested
+notifications.kind.ci: CI result
+notifications.kind.status: Status change
+replies.title: Saved replies
+replies.note: Personal canned responses you can insert into comment boxes.
+replies.name: Title
+replies.body: Body
+replies.add: Add reply
+replies.empty: No saved replies yet
+replies.insert: Insert
+replies.choose: Saved reply…
+replies.error.title_required: A title is required
+replies.error.body_required: A body is required
+nav.admin_runners: CI runners
+nav.admin_webhooks: Default webhooks
+nav.admin_site: Site settings
+nav.admin_plugins: Plugin approval
+nav.admin_maintenance: Repository maintenance
+ci.title: Pipelines
+ci.status.pending: Pending
+ci.status.running: Running
+ci.status.success: Success
+ci.status.failed: Failed
+ci.status.canceled: Canceled
+ci.status.skipped: Skipped
+ci.status.error: Config error
+ci.event.push: push
+ci.event.pr: "PR #{number}"
+ci.event.manual: manual
+ci.col.number: Number
+ci.col.status: Status
+ci.col.event: Event
+ci.col.branch: Branch
+ci.col.commit: Commit
+ci.col.actor: Actor
+ci.col.created: Created
+ci.col.duration: Duration
+ci.col.job: Job
+ci.col.exit_code: Exit code
+ci.empty: No pipelines yet
+ci.empty_note: Add a .okuninushi-ci.yml at the repository root and push; runs will appear here.
+ci.manual.title: Manual run
+ci.manual.branch: Branch
+ci.manual.run: Run
+ci.manual.created: Pipeline created
+ci.manual.no_config: That commit has no .okuninushi-ci.yml
+ci.manual.no_jobs: No jobs match that branch, or an identical pipeline is already queued
+ci.detail.title: "Pipeline #{number}"
+ci.config_snapshot: Config file (as run)
+ci.rerun: Rerun
+ci.cancel: Cancel
+ci.log.title: Log
+ci.log.download: Download
+ci.log.full: Show full log
+ci.log.running: Still running. Reload to see new output.
+ci.log.reload: Reload
+ci.log.expired: The log file was deleted after the 90-day retention period.
+ci.checks.title: CI checks
+ci.checks.not_run: Not run yet
+ci.vars.title: CI/CD variables
+ci.vars.note: Passed to pipeline jobs as environment variables. Values are never shown again after saving (edit by entering the value again). Masked values are hidden from logs. Protected variables are only passed to push/manual pipelines on the default branch.
+ci.vars.col.key: Key
+ci.vars.col.updated: Updated
+ci.vars.value: Value
+ci.vars.masked: Masked
+ci.vars.protected: Protected
+branch_protection.no_direct_push: Forbid direct pushes to the default branch
+branch_protection.no_force_push: Forbid force pushes
+branch_protection.note: For repositories where this is enabled, the rules are enforced on every push transport (HTTP and SSH). Merging a pull request is a server-side operation and is never blocked. This is the human-facing setting, independent of the AI-account default-branch restriction. If you lock yourself out, unchecking both boxes here lifts it immediately.
+branch_protection.title: Branch protection
+ci.required.title: Require CI (merge gate)
+ci.required.note: When enabled for a repository, merging a PR requires the newest pipeline for that commit to have succeeded. Commits without a .okuninushi-ci.yml are not gated.
+ci.required.label: Require CI success to merge
+ci.runners.title: CI runners
+ci.runners.note: A runner is a program on an external PC that executes CI jobs. Registering one is the same trust decision as installing a plugin: CI runs arbitrary shell commands from anyone who can push, on the runner's host. The token is shown exactly once, at registration.
+ci.runners.add: Register a runner
+ci.runners.empty: No runners registered yet
+ci.runners.never: Never connected
+ci.runners.online: Online
+ci.runners.offline: Offline
+ci.runners.col.name: Name
+ci.runners.col.description: Description
+ci.runners.col.state: State
+ci.runners.col.last_seen: Last seen
+ci.runners.col.projects: Projects
+ci.runners.projects.all: All projects
+ci.runners.projects.save: Save scope
+ci.runners.projects.note: Restricting a runner's projects means it only receives jobs from the selected projects. With nothing selected, every project is in scope.
+ci.runners.pending_jobs: "Pending jobs (all projects): {count}"
+ci.artifacts.title: Artifacts
+ci.artifacts.col.name: File
+ci.artifacts.col.size: Size
+ci.artifacts.col.expires: Expires
+ci.runners.issued: "Token for runner \"{name}\""
+ci.runners.issued_note: This token is shown only once. Paste it into the runner's config file (runner.json).
+ci.auto_merge.done_note: Auto-merged because CI succeeded.
+ci.auto_merge.failed_note: Auto-merge was canceled because CI failed.
+pulls.merge.error_ci_pending: CI is required, but the pipeline for this commit has not succeeded yet.
+pulls.merge.error_ci_failed: CI is required, but the newest pipeline for this commit did not succeed.
+# Hardening: site settings, git maintenance, TOTP
+admin.site.title: Site settings
+admin.site.env_disabled: Registration is disabled by the OKUNINUSHI_ALLOW_REGISTRATION environment variable, so it stays closed regardless of this setting.
+admin.site.registration.legend: User registration
+admin.site.registration.label: Allow new registrations
+admin.site.registration.note: When off, the registration page and its submission are refused with a polite notice. Existing users can still sign in.
+admin.site.smtp.legend: Mail notifications (SMTP)
+admin.site.smtp.host: SMTP host
+admin.site.smtp.port: Port
+admin.site.smtp.security: Encryption
+admin.site.smtp.security.none: None
+admin.site.smtp.security.tls: Implicit TLS (SMTPS)
+admin.site.smtp.from: From address
+admin.site.smtp.username: Username
+admin.site.smtp.password: Password
+admin.site.smtp.password_set: Set (leave empty to keep)
+admin.site.smtp.password_unset: Not set
+admin.site.smtp.note: While the host is empty, no mail is sent at all. Mail goes only to users who saved an address and opted in on their settings page.
+admin.site.smtp.error.port: Port must be a number between 1 and 65535.
+admin.maintenance.title: Repository maintenance
+admin.maintenance.note: Runs commit-graph write and a light gc (--auto) for each repository. It also rides along after pushes at a throttled interval (24 hours by default); every run is recorded in the audit log below.
+admin.maintenance.run: Run now
+admin.maintenance.run_all: Run all
+admin.maintenance.never: Never
+admin.maintenance.done: Maintenance finished.
+admin.maintenance.log: Run log (audit)
+admin.maintenance.ok: OK
+admin.maintenance.failed: Failed
+admin.maintenance.actor_auto: automatic
+admin.maintenance.col.repo: Repository
+admin.maintenance.col.last: Last run
+admin.maintenance.col.when: When
+admin.maintenance.col.kind: Kind
+admin.maintenance.col.result: Result
+admin.maintenance.col.actor: Actor
+admin.maintenance.col.detail: Detail
+totp.title: Two-factor authentication (TOTP)
+totp.settings_link: Configure
+totp.status.on: Enabled
+totp.status.off: Disabled
+totp.setup.begin: Start setup
+totp.setup.note: Add the secret key below to your authenticator app (TOTP), then confirm with the 6-digit code it shows. The secret is displayed only during this setup.
+totp.setup.confirm: Confirm and enable
+totp.challenge.title: Two-factor authentication
+totp.challenge.note: Enter the 6-digit code from your authenticator app. A recovery code also works.
+totp.challenge.code: Code
+totp.challenge.submit: Verify
+totp.challenge.error: That code is not correct.
+totp.recovery.title: Recovery codes
+totp.recovery.note: Backup codes for when you lose access to your authenticator app. They are shown only this once — store them somewhere safe (they cannot be displayed again).
+totp.disable.title: Disable two-factor authentication
+totp.disable.submit: Disable
+totp.disable.error: The password or code is not correct.
+automation.title: Auto-transition rules
+automation.note: Rules that move the status of linked issues when a PR is merged or CI succeeds. Rules apply in registration order and each application is journaled as an automatic transition. Leave the branch empty to match all branches.
+automation.col.trigger: Trigger
+automation.col.transition: Transition
+automation.col.branch: Branch
+automation.trigger.pr_merged: When a PR is merged
+automation.trigger.ci_success: When CI succeeds
+automation.from: From
+automation.to: To
+automation.from_any: Any
+automation.branch_any: (any)
+automation.error.trigger_invalid: The trigger is invalid.
+automation.error.status_invalid: The source status is invalid.
+automation.error.same_status: Source and target status are the same.
+automation.error.to_required: Choose a target status.
+automation.failure.title: Auto-create an issue on CI failure
+automation.failure.note: When a pipeline ends in failure (or error), one issue is created automatically in this project — at most one per pipeline. The assignee is the person who triggered the pipeline (the pusher).
+automation.failure.label: Create an issue automatically when CI fails
+webhook.title: Webhooks
+webhook.note: Events are POSTed as JSON to the given URL. A signature (HMAC-SHA256) is sent only when a secret is set. Delivery is asynchronous; results can be reviewed and re-sent from each webhook's delivery log (there is no automatic retry).
+webhook.name: Name
+webhook.url: URL
+webhook.secret: Secret
+webhook.secret.note: (optional) used for signing
+webhook.secret.keep_note: Leave empty to keep the current secret
+webhook.events: Events
+webhook.active: Active
+webhook.test: Send test
+webhook.deliveries: Deliveries
+webhook.redeliver: Redeliver
+webhook.event.issue_created: Issue created
+webhook.event.issue_updated: Issue updated
+webhook.event.pull_request_created: PR created
+webhook.event.pull_request_merged: PR merged
+webhook.event.push: Push
+webhook.event.ci_completed: CI completed
+webhook.error.name_required: Enter a name.
+webhook.error.url_required: Enter a URL.
+webhook.error.url_invalid: The URL must start with http:// or https:// (URLs with embedded credentials are not allowed).
+webhook.error.events_required: Select at least one event.
+webhook.error.save_failed: Saving failed.
+webhook.site.title: Default webhooks
+webhook.site.note: Webhooks registered here are copied into every new project at creation time. A copy is a snapshot: later changes here do not propagate to existing projects.
+webhook.delivery.title: Deliveries: {name}
+webhook.delivery.time: Time
+webhook.delivery.event: Event
+webhook.delivery.status: Status
+webhook.delivery.code: Response
+webhook.delivery.duration: Duration
+webhook.delivery.payload: Payload
+webhook.delivery.none: No deliveries yet.
+webhook.delivery.queued: Queued
+webhook.delivery.success: Success
+webhook.delivery.failed: Failed

@@ -1,0 +1,1 @@
+{"api_base":"https://okuninushi.example.ts.net","concurrency":1,"keep_failed_workdir":false,"local_repos_dir":null,"name":"my-pc","poll_interval_secs":5,"shell":["/bin/sh","-c"],"token":"okuninushi-ci_REPLACE_WITH_THE_TOKEN_FROM_ADMIN_RUNNERS","token_file":null,"work_dir":"/home/ci/hayatama-work"}

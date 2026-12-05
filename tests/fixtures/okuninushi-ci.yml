@@ -1,0 +1,25 @@
+# Sample .okuninushi-ci.yml used by tests/ci_check.py and shown in the
+# CI guide (docs/ci-guide.md). Two stages, three jobs; `lint` may
+# fail without failing the pipeline.
+version: 1
+on:
+  - push
+  - pull_request
+stages:
+  - build
+  - test
+jobs:
+  compile:
+    stage: build
+    script:
+      - echo building
+      - test -f README.md
+  lint:
+    stage: build
+    allow_failure: true
+    script:
+      - echo linting
+  unit:
+    stage: test
+    script:
+      - echo running tests

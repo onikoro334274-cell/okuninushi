@@ -1,0 +1,112 @@
+/* Okuninushi sample theme: "sample-dark" — a dark variant of the built-in
+   GitLab-style design.
+ *
+ * This file is the sample for the theme mechanism (see README,
+   "テーマ（CSSカスタマイズ）"). A theme is a folder under the
+   themes directory containing exactly this file name (theme.css),
+   plus an optional theme.yml manifest (display name/description
+   for the admin page — see the one next to this file).
+ * When the site admin selects the theme on /admin/theme, this
+ * stylesheet is linked after /assets/app.css on every page, so the
+ * rules below override the built-in design by cascade. To make your
+ * own theme, copy this folder under a new name (lowercase ASCII,
+ * digits, "-" and "_") and edit the CSS.
+ *
+ * Most of the built-in design is driven by the CSS variables in
+ * app.css, so redefining them on :root recolors the bulk of the UI;
+ * the remaining rules below restyle the components whose colors are
+ * not variable-driven (code blocks, diff rows, kanban cards, ...).
+ */
+
+:root{
+  --ink:#e8e8ef;
+  --text:#d6d6de;
+  --muted:#a2a2b0;
+  --faint:#8a8a96;
+  --border:#3d3d4a;
+  --border-strong:#55555f;
+  --surface:#23232e;
+  --hover:#2e2e3c;
+  --accent:#FF8A50;
+  --accent-dark:#FFA273;
+  --brand:#B7A6E8;
+  --header-bg:#101018;
+  --red:#ff8a75;
+  --green:#5fce7e;
+}
+
+body{background:#17171f}
+a:hover{text-decoration-color:var(--accent)}
+
+/* code and preformatted text */
+code{background:#2b2b38}
+pre{border-color:var(--border)}
+mark{background:#6b5d00;color:#ffe98a}
+
+/* header / sidebar */
+.sidebar{background:#1d1d28}
+.sidebar nav a:hover{background:var(--hover)}
+
+/* tables */
+table tr:hover td{background:#1e1e2a}
+
+/* forms */
+button,input[type="submit"]{background:#26262f}
+button:hover,input[type="submit"]:hover{background:var(--hover)}
+input,select,textarea{background:#1e1e28}
+.btn-primary{background:#FC6D26;border-color:#FC6D26;color:#fff}
+.btn-primary:hover{background:#FF8A50;border-color:#FF8A50}
+.btn-danger:hover{background:#3a2320}
+
+/* messages */
+p.err{background:#3a2320;border-color:#6e3a30}
+.error-summary{background:#3a2320;border-color:#6e3a30}
+.notice{background:#1d3325;border-color:#2f5d3a}
+.danger-zone{background:#241d1b;border-color:#6e3a30}
+
+/* badges */
+.badge.st-open{background:#332A55;color:#C4B5F0}
+.badge.st-closed{background:#33333f;color:#a2a2b0}
+.badge.ci-success{background:#1d3325;color:#7fd79a;border-color:#2f5d3a}
+.badge.ci-failed{background:#4a2620;color:#ffab99;border-color:#7a4033}
+.badge.ci-running{background:#453311;color:#f2a65e;border-color:#7a5c22}
+.badge.ci-pending{background:#26262f;color:#a2a2b0}
+.badge.ci-muted{background:#33333f;color:#a2a2b0;border-color:#4a4a58}
+.badge.draft{background:#453311;color:#f2c877}
+.badge.ai{background:#332A55;color:#C4B5F0;border-color:#554488}
+.badge.pri-4{background:#4a2620;color:#ffab99}
+.badge.pri-3{background:#453311;color:#f2c877}
+.badge.pri-1{background:#26262f}
+
+/* kanban */
+.kb-card{background:#22222d;box-shadow:0 1px 2px rgba(0,0,0,.4)}
+.kb-col.kb-over{background:#33241A}
+.kb-col.kb-warn{background:#3a2320}
+
+/* gantt */
+.gt-row{border-top-color:#2b2b38}
+.gt-label{border-right-color:var(--border)}
+.gt-month{border-left-color:#55555f}
+.gt-bar{background:#3A2F5E;border-color:#6B5CA5}
+.gt-bar.gt-parent{background:#4a4a55;border-color:#777}
+.gt-bar.gt-parent .gt-fill{background:#999}
+.gt-bar.gt-closed{background:#3a3a44;border-color:#555}
+.gt-bar.gt-closed .gt-fill{background:#666}
+
+/* pull requests / diffs */
+table.diff tr.add{background:#14331f}
+table.diff tr.del{background:#3d1d22}
+table.diff tr.pr-lc td{background:#33301c}
+.pr-badge{background:#26262f}
+
+/* UI/UX pass additions: list zebra, badge borders, empty states */
+table.list tr:nth-child(even) td{background:#1b1b26}
+table.list tr:hover td{background:#23232f}
+.badge.st-open{border-color:#57498a}
+.badge.st-closed{border-color:#4a4a58}
+.badge.pri-4{border-color:#7a4033}
+.badge.pri-3{border-color:#7a5c22}
+.blankslate{background:#1d1d28}
+.auth-card{background:#22222d}
+.warn{background:#453311;border-color:#7a5c22;color:#f2c877}
+.journal{border-left-color:var(--border)}

@@ -1,0 +1,16 @@
+# Omoikane micro-benchmark (not a workspace member; standalone crate).
+# Driven by tests/perf_check.py, which copies this crate into a scratch
+# directory and rewrites the omoikane path. To run it standalone:
+#   cargo run --release --manifest-path tests/bench-omoikane/Cargo.toml -- full <dir> 10000
+[package]
+name = "omoikane-bench"
+version = "0.1.0"
+edition = "2021"
+
+[workspace]
+
+[dependencies]
+omoikane = { path = "../../omoikane" }
+
+[profile.release]
+debug = false

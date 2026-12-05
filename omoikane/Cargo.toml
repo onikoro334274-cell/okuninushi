@@ -1,0 +1,21 @@
+[package]
+name = "omoikane"
+version = "0.1.0"
+edition = "2021"
+license = "MIT"
+authors = ["onikoro334274-cell"]
+description = "Omoikane: a small self-made relational-but-NoSQL-like database with a log-structured storage engine, SQL subset + JSON query API, secondary indexes, foreign keys, full-text/vector search and a change journal (Phases A-C)"
+
+# This crate is a member of the parent git-platform
+# workspace and is linked into okuninushi as its database engine.
+
+[lib]
+name = "omoikane"
+path = "src/lib.rs"
+
+[[bin]]
+name = "omoikane-cli"
+path = "src/bin/omoikane-cli.rs"
+
+[profile.release]
+debug = false

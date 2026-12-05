@@ -1,0 +1,9 @@
+id: ctags-symbols
+name: ctags シンボル検索
+version: 1.0.0
+description: push のたびに universal-ctags で定義インデックスを作り、コード検索に定義候補を返す見本プロバイダです（精度は推測）
+author: Okuninushi sample
+command: python3 handler.py
+hooks: repo.push
+provides: code.symbols
+accuracy: heuristic

@@ -1,0 +1,137 @@
+#!/usr/bin/env bash
+# Okuninushi regression runner: builds the workspace and runs every test
+# suite, then prints a per-suite summary.
+#
+#   tests/run_all.sh              # unit + e2e + security + recovery +
+#                                 # backup + i18n + http compat
+#   tests/run_all.sh --with-perf  # also run the performance suite
+#                                 # (tests/perf_check.py; takes minutes)
+#
+# Exit code 0 = every suite passed.
+
+set -u
+set -o pipefail
+cd "$(dirname "$0")/.."
+ROOT="$PWD"
+
+WITH_PERF=0
+for arg in "$@"; do
+    case "$arg" in
+        --with-perf) WITH_PERF=1 ;;
+        *) echo "unknown option: $arg" >&2; exit 2 ;;
+    esac
+done
+
+# cargo is not always on PATH in non-login shells.
+if ! command -v cargo >/dev/null 2>&1 && [ -x "$HOME/.cargo/bin/cargo" ]; then
+    export PATH="$HOME/.cargo/bin:$PATH"
+fi
+
+declare -a NAMES=()
+declare -a RESULTS=()
+OVERALL=0
+
+record() { # name, ok(0/1), detail
+    NAMES+=("$1")
+    if [ "$2" -eq 0 ]; then
+        RESULTS+=("PASS  $3")
+    else
+        RESULTS+=("FAIL  $3")
+        OVERALL=1
+    fi
+}
+
+echo "== build (release) =="
+if cargo build --release 2>&1 | tail -1; then
+    record "build" 0 "cargo build --release"
+else
+    record "build" 1 "cargo build --release"
+    echo "build failed; aborting"
+    exit 1
+fi
+
+echo "== unit tests (cargo test) =="
+UNIT_LOG="$(mktemp)"
+if cargo test --workspace >"$UNIT_LOG" 2>&1; then
+    UNIT_OK=0
+else
+    UNIT_OK=1
+fi
+UNIT_PASSED="$(grep -E '^test result:' "$UNIT_LOG" | awk '{s += $4} END {print s+0}')"
+UNIT_FAILED="$(grep -E '^test result:' "$UNIT_LOG" | awk '{s += $6} END {print s+0}')"
+if [ "$UNIT_OK" -ne 0 ]; then
+    grep -E '^test .* FAILED|failures:' "$UNIT_LOG" | head -20
+fi
+record "unit (Rust)" "$UNIT_OK" "${UNIT_PASSED} passed, ${UNIT_FAILED} failed"
+rm -f "$UNIT_LOG"
+
+run_suite() { # display-name, script
+    local name="$1" script="$2"
+    echo "== $name ($script) =="
+    local log
+    log="$(mktemp)"
+    if python3 "tests/$script" >"$log" 2>&1; then
+        local ok=0
+    else
+        local ok=1
+    fi
+    cat "$log"
+    local summary
+    summary="$(grep -E '^[0-9]+/[0-9]+ checks passed' "$log" | tail -1)"
+    if [ -z "$summary" ]; then
+        summary="no summary line (exit $ok)"
+        if [ "$ok" -eq 0 ]; then ok=1; fi
+    fi
+    record "$name" "$ok" "$summary"
+    rm -f "$log"
+}
+
+echo "== migration tools (migration/tests/run_migration_tests.sh) =="
+MIG_LOG="$(mktemp)"
+if bash migration/tests/run_migration_tests.sh >"$MIG_LOG" 2>&1; then MIG_OK=0; else MIG_OK=1; fi
+cat "$MIG_LOG"
+MIG_SUMMARY="$(grep -E '^[0-9]+/[0-9]+ checks passed' "$MIG_LOG" | tail -1)"
+record "migration" "$MIG_OK" "${MIG_SUMMARY:-no summary line (exit $MIG_OK)}"
+rm -f "$MIG_LOG"
+
+run_suite "functional E2E" "e2e_check.py"
+run_suite "hardening (Phase 32)" "e2e_hardening.py"
+run_suite "CI/CD" "ci_check.py"
+run_suite "CI runner (Phase 47)" "runner_check.py"
+run_suite "OneDev features (Phase 33)" "onedev_check.py"
+run_suite "keyboard shortcuts + triage (Phase 34)" "keys_check.py"
+run_suite "notifications (Phase 35)" "notify_check.py"
+run_suite "plugin providers (Phase 36)" "provider_check.py"
+run_suite "user administration (Phase 39)" "users_admin_check.py"
+run_suite "token scopes (Phase 40)" "token_scope_check.py"
+run_suite "branch protection (Phase 41)" "branch_protection_check.py"
+run_suite "milestones (Phase 42)" "milestones_check.py"
+run_suite "API gaps (Phase 44)" "api_gaps_check.py"
+run_suite "themes" "theme_check.py"
+run_suite "security" "security_check.py"
+run_suite "crash / recovery" "recovery_check.py"
+run_suite "backup / restore" "backup_check.py"
+run_suite "backup CLI" "backup_cli_check.py"
+run_suite "i18n" "i18n_check.py"
+run_suite "HTTP compat" "http_compat_check.py"
+
+if [ "$WITH_PERF" -eq 1 ]; then
+    echo "== performance (perf_check.py) =="
+    if python3 tests/perf_check.py; then
+        record "performance" 0 "completed (see docs/performance.md)"
+    else
+        record "performance" 1 "perf_check.py failed"
+    fi
+fi
+
+echo
+echo "================ summary ================"
+for i in "${!NAMES[@]}"; do
+    printf '%-18s %s\n' "${NAMES[$i]}" "${RESULTS[$i]}"
+done
+if [ "$OVERALL" -eq 0 ]; then
+    echo "ALL SUITES PASSED"
+else
+    echo "SOME SUITES FAILED"
+fi
+exit "$OVERALL"

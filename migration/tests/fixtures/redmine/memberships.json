@@ -1,0 +1,1 @@
+{"limit":100,"memberships":[{"id":1,"project":{"id":5,"name":"Demo"},"roles":[{"id":1,"name":"Manager"}],"user":{"id":3,"name":"Carol C"}},{"id":2,"project":{"id":5,"name":"Demo"},"roles":[{"id":2,"name":"Developer"}],"user":{"id":4,"name":"Dave D"}}],"offset":0,"total_count":2}
