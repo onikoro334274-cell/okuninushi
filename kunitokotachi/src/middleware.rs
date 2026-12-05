@@ -18,6 +18,18 @@ pub fn access_log() -> impl Fn(Request, Handler) -> BoxFuture<Response> + Send +
 }
 
 /// Baseline security headers on every response.
+///
+/// HTML responses additionally get `Cache-Control: no-store`:
+/// without it, a browser's back/forward cache can
+/// restore an authenticated page after logout even though the
+/// session is already gone on the server, making it look as if
+/// the user is still signed in. Applying it here — centrally,
+/// keyed on the HTML content type — covers every page the
+/// application renders (signed-in and anonymous alike; an
+/// anonymous page carries no account data, and re-fetching it on
+/// Back is harmless), while non-HTML responses keep their own
+/// caching behaviour: static assets (CSS/JS) stay cacheable, and
+/// API / git / download responses are untouched.
 pub fn security_headers() -> impl Fn(Request, Handler) -> BoxFuture<Response> + Send + Sync {
     |req: Request, next: Handler| -> BoxFuture<Response> {
         Box::pin(async move {
@@ -30,7 +42,61 @@ pub fn security_headers() -> impl Fn(Request, Handler) -> BoxFuture<Response> + 
                  form-action 'self'; frame-ancestors 'none'; base-uri 'self'",
             );
             resp.headers.set("referrer-policy", "same-origin");
+            let is_html = resp
+                .headers
+                .get("content-type")
+                .map(|v| {
+                    v.split(';')
+                        .next()
+                        .map(|t| t.trim().eq_ignore_ascii_case("text/html"))
+                        .unwrap_or(false)
+                })
+                .unwrap_or(false);
+            if is_html {
+                resp.headers.set("cache-control", "no-store");
+            }
             resp
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::Arc;
+
+    fn request() -> Request {
+        let mut headers = crate::Headers::new();
+        headers.set("host", "example.test");
+        Request::new(
+            "GET".to_string(),
+            "/".to_string(),
+            "/".to_string(),
+            Vec::new(),
+            headers,
+            "127.0.0.1:40000".parse().unwrap(),
+        )
+    }
+
+    #[tokio::test]
+    async fn html_responses_get_no_store_but_assets_do_not() {
+        let handler: Handler = Arc::new(|req: Request| {
+            Box::pin(async move {
+                if req.path == "/page" {
+                    Response::html("<p>secret page</p>")
+                } else {
+                    Response::bytes(200, "text/css; charset=utf-8", b"body{}".to_vec())
+                }
+            })
+        });
+        let mw = security_headers();
+        let mut req = request();
+        req.path = "/page".to_string();
+        let resp = mw(req, handler.clone()).await;
+        assert_eq!(resp.headers.get("cache-control"), Some("no-store"));
+        let mut req = request();
+        req.path = "/assets/app.css".to_string();
+        let resp = mw(req, handler).await;
+        assert_eq!(resp.headers.get("cache-control"), None);
     }
 }

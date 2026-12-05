@@ -1,12 +1,29 @@
-__pycache__/
-*.pyc
+# Build artifacts
 target/
 target-*/
+*/target/
+
+# Python caches
+__pycache__/
+*.pyc
+
+# Local data and backups (never commit live data)
 *.db
 *.db-journal
 *.db-wal
 *.db-shm
+*.jrn-*
+backups/
+data/
+initial-passwords.json
+*-passwords.json
+
+# Secrets / environment
 .env
 .env.*
 *.pem
 *.key
+
+# Archives produced by packaging
+*.tar
+*.tar.gz

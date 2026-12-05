@@ -178,9 +178,17 @@ fn authorize(
     let project = db::project_by_key(&conn, project_key)
         .map_err(|_| plain(500, "db error\n"))?
         .ok_or_else(|| plain(404, "not found\n"))?;
-    let role = db::member_role(&conn, project.id, &user)
+    let role = match db::member_role(&conn, project.id, &user)
         .map_err(|_| plain(500, "db error\n"))?
-        .ok_or_else(|| plain(404, "not found\n"))?;
+    {
+        Some(r) => r,
+        None => {
+            // Same existence hiding + structured log as the API
+            // and web surfaces.
+            crate::access_log::log_not_member("git", &user, &project);
+            return Err(plain(404, "not found\n"));
+        }
+    };
     if write && role != "admin" && role != "developer" {
         return Err(plain(403, "write access denied\n"));
     }

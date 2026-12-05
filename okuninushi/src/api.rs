@@ -422,12 +422,10 @@ fn not_found_or_not_member(kind: &str) -> Response {
 }
 
 fn log_not_member(user: &User, project: &db::Project) {
-    eprintln!(
-        "okuninushi: api: user '{}' (id {}) is not a member of project '{}' (id {}) \
-         — answering 404 (existence hiding, docs/security.md T-1); \
-         to grant access: okuninushi add-project-member {} {}",
-        user.login, user.id, project.key, project.id, user.login, project.key
-    );
+    // Structured key=value line: shared
+    // with the web and git surfaces via access_log.rs, so one grep
+    // finds every denial. The API response itself is unchanged.
+    crate::access_log::log_not_member("api", user, project);
 }
 
 fn require_project_role(
@@ -1297,8 +1295,21 @@ pub async fn create_issue_comment(state: AppState, req: Request) -> Response {
     // response keeps its shape, with the remaining text (commands
     // removed) as the comment.
     let conn = state.db.lock().unwrap();
-    let outcome =
-        crate::issues_web::apply_comment_with_quick_actions(&conn, &issue, user.id, &text);
+    // The /spend quick action's default work date is "today" for
+    // the calling account: its own time zone
+    // setting when it has one, else the site default. The API's
+    // timestamp fields themselves stay UTC (see *_at_iso).
+    let today = {
+        let tz = db::user_timezone(&conn, user.id)
+            .ok()
+            .flatten()
+            .and_then(|spec| crate::tz::parse(&spec))
+            .unwrap_or_else(|| state.config.site_timezone.clone());
+        tz.date_string(db::now_unix())
+    };
+    let outcome = crate::issues_web::apply_comment_with_quick_actions(
+        &conn, &issue, user.id, &text, &today,
+    );
     if outcome.journal_id == 0 {
         return api_err(400, "body is required");
     }

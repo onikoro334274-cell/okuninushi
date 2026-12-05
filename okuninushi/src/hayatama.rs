@@ -314,6 +314,10 @@ pub struct JobSpec {
     /// Artifact paths + expiry the runner uploads at job end
     /// when configured. None when the job declares no artifacts.
     pub artifacts: Option<crate::hayatama_config::CiArtifactsDef>,
+    /// Names of sibling jobs whose artifacts this job downloads
+    /// into its workspace after checkout; empty when
+    /// the job declares no `downloads:`.
+    pub downloads: Vec<String>,
     pub timeout_secs: i64,
     pub env: Vec<(String, String)>,
     /// Raw values of masked project variables (length >= 3), for
@@ -410,6 +414,7 @@ pub fn build_job_spec(
         script: def.script.clone(),
         after_script: def.after_script.clone(),
         artifacts: def.artifacts.clone(),
+        downloads: def.downloads.clone(),
         timeout_secs,
         env,
         masked_values,

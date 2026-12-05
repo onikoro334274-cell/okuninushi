@@ -175,6 +175,8 @@ pub async fn runner_next_job(state: AppState, req: Request) -> Response {
             };
             let masked_items: Vec<String> =
                 spec.masked_values.iter().map(|s| jstr(s)).collect();
+            let download_items: Vec<String> =
+                spec.downloads.iter().map(|s| jstr(s)).collect();
             api_json(
                 200,
                 format!(
@@ -182,6 +184,7 @@ pub async fn runner_next_job(state: AppState, req: Request) -> Response {
                      \"project_key\":{},\"repo\":{},\"repo_id\":{},\"event\":{},\
                      \"ref\":{},\"sha\":{},\"clone_path\":{},\
                      \"script\":[{}],\"after_script\":[{}],\"artifacts\":{},\
+                     \"downloads\":[{}],\
                      \"timeout_secs\":{},\"env\":{{{}}},\
                      \"masked_values\":[{}]}}",
                     spec.job_id,
@@ -198,6 +201,7 @@ pub async fn runner_next_job(state: AppState, req: Request) -> Response {
                     script_items.join(","),
                     after_items.join(","),
                     artifacts_json,
+                    download_items.join(","),
                     spec.timeout_secs,
                     env_items.join(","),
                     masked_items.join(","),
@@ -408,6 +412,129 @@ pub async fn runner_job_artifact(state: AppState, req: Request) -> Response {
             ),
         ),
         Err(_) => api_err(500, "db error"),
+    }
+}
+
+/// The `downloads:` job names declared for `job` in the pipeline's
+/// config snapshot. Empty when the job downloads nothing.
+fn declared_downloads(pipeline: &CiPipeline, job: &db::CiJob) -> Vec<String> {
+    hayatama_config::parse_config(&pipeline.config_yaml)
+        .ok()
+        .and_then(|cfg| {
+            cfg.jobs
+                .iter()
+                .find(|j| j.name == job.name)
+                .map(|j| j.downloads.clone())
+        })
+        .unwrap_or_default()
+}
+
+/// Artifact download for downstream jobs: the list endpoint. Returns every artifact of
+/// THIS pipeline whose producing job is named in the requesting
+/// job's `downloads:` — artifacts of jobs the requester did not
+/// name are never listed, so nothing leaks across jobs that were
+/// not declared. Same runner guard as log/finish (the job must be
+/// running and claimed by this runner).
+pub async fn runner_job_download_list(state: AppState, req: Request) -> Response {
+    let runner = match runner_auth(&state, &req) {
+        Ok(r) => r,
+        Err(resp) => return resp,
+    };
+    let (pipeline, job) = match load_runner_job(&state, &req, &runner) {
+        Ok(v) => v,
+        Err(resp) => return resp,
+    };
+    let wanted = declared_downloads(&pipeline, &job);
+    let items: Vec<String> = {
+        let conn = match state.db.lock() {
+            Ok(c) => c,
+            Err(_) => return api_err(500, "db error"),
+        };
+        let jobs = db::list_ci_jobs(&conn, pipeline.id).unwrap_or_default();
+        let name_of: std::collections::HashMap<i64, String> =
+            jobs.iter().map(|j| (j.id, j.name.clone())).collect();
+        db::list_ci_artifacts(&conn, pipeline.id)
+            .unwrap_or_default()
+            .iter()
+            .filter(|a| {
+                name_of
+                    .get(&a.job_id)
+                    .map(|n| wanted.contains(n))
+                    .unwrap_or(false)
+            })
+            .map(|a| {
+                format!(
+                    "{{\"id\":{},\"job_name\":{},\"name\":{},\"size\":{}}}",
+                    a.id,
+                    jstr(name_of.get(&a.job_id).map(|s| s.as_str()).unwrap_or("")),
+                    jstr(&a.name),
+                    a.size
+                )
+            })
+            .collect()
+    };
+    api_json(200, format!("{{\"artifacts\":[{}]}}", items.join(",")))
+}
+
+/// Artifact download for downstream jobs: one file's
+/// raw bytes. The artifact must belong to the same pipeline and
+/// its producing job must be named in the requesting job's
+/// `downloads:`; anything else is a plain 404 (the list endpoint
+/// is the only discovery surface). An artifact row whose file has
+/// already been swept (expiry) is likewise a 404, which the
+/// runner treats as "no artifacts available" and fails the job
+/// before its script runs (see docs/ci-guide.md).
+pub async fn runner_job_download_file(state: AppState, req: Request) -> Response {
+    let runner = match runner_auth(&state, &req) {
+        Ok(r) => r,
+        Err(resp) => return resp,
+    };
+    let (pipeline, job) = match load_runner_job(&state, &req, &runner) {
+        Ok(v) => v,
+        Err(resp) => return resp,
+    };
+    let artifact_id: i64 = req
+        .param("artifact_id")
+        .and_then(|v| v.parse().ok())
+        .unwrap_or(0);
+    let wanted = declared_downloads(&pipeline, &job);
+    let artifact = {
+        let conn = match state.db.lock() {
+            Ok(c) => c,
+            Err(_) => return api_err(500, "db error"),
+        };
+        let art = db::ci_artifact_by_id(&conn, artifact_id)
+            .ok()
+            .flatten()
+            .filter(|a| a.pipeline_id == pipeline.id);
+        match art {
+            Some(a) => {
+                let producer = db::ci_job_by_id(&conn, a.job_id)
+                    .ok()
+                    .flatten()
+                    .map(|j| j.name)
+                    .unwrap_or_default();
+                if wanted.contains(&producer) {
+                    Some(a)
+                } else {
+                    None
+                }
+            }
+            None => None,
+        }
+    };
+    let Some(artifact) = artifact else {
+        return api_err(404, "artifact not available for this job");
+    };
+    let path = hayatama::artifact_abs_path(
+        &state.config.data_dir,
+        artifact.pipeline_id,
+        artifact.job_id,
+        &artifact.name,
+    );
+    match std::fs::read(&path) {
+        Ok(bytes) => Response::bytes(200, "application/octet-stream", bytes),
+        Err(_) => api_err(404, "artifact file is gone (expired or removed)"),
     }
 }
 

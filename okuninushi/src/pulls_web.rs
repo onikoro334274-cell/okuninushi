@@ -253,6 +253,63 @@ pub async fn branches_page(state: AppState, req: Request) -> Response {
     web::page(&title, Some(&ctx.user), &ctx.csrf, &body)
 }
 
+// ---------- tag list ----------
+
+pub async fn tags_page(state: AppState, req: Request) -> Response {
+    let ctx = match load(&state, &req) {
+        Ok(c) => c,
+        Err(r) => return r,
+    };
+    let lang = &ctx.user.locale;
+    let tags = git_ops::list_tags(&ctx.disk);
+    let mut rows = String::new();
+    for t in &tags {
+        let latest = git_ops::list_commits(&ctx.disk, t, 1)
+            .ok()
+            .and_then(|mut v| v.pop());
+        let (subj, date) = match &latest {
+            Some(c) => (esc(&c.subject), fmt_ts(c.timestamp)),
+            None => (String::new(), String::new()),
+        };
+        rows.push_str(&format!(
+            "<tr><td><a href=\"/{}/{}/tree?ref={}\">{}</a></td><td>{}</td><td>{}</td></tr>",
+            esc(&ctx.project.key),
+            esc(&ctx.repo.name),
+            url_encode(t, false),
+            esc(t),
+            subj,
+            date
+        ));
+    }
+    if rows.is_empty() {
+        rows = format!(
+            "<tr><td colspan=\"3\" class=\"empty-cell\">{}</td></tr>",
+            i18n::t(lang, "tags.empty")
+        );
+    }
+    let crumbs = repo_crumbs(
+        &ctx,
+        vec![(
+            i18n::t(lang, "repo.tags"),
+            format!("/{}/{}/tags", ctx.project.key, ctx.repo.name),
+        )],
+    );
+    let ptabs = crate::web::project_tabs(&state, lang, &ctx.project, &ctx.role, "repos");
+    let body = format!(
+        "{}{}{}<h2>{}</h2><div class=\"tbl-wrap\"><table class=\"list\"><tr><th>{}</th><th>{}</th><th>{}</th></tr>{}</table></div>",
+        crumbs,
+        ptabs,
+        header(&ctx),
+        i18n::t(lang, "tags.heading"),
+        i18n::t(lang, "tags.col.tag"),
+        i18n::t(lang, "branches.col.latest"),
+        i18n::t(lang, "branches.col.date"),
+        rows
+    );
+    let title = i18n::t(lang, "tags.title");
+    web::page(&title, Some(&ctx.user), &ctx.csrf, &body)
+}
+
 // ---------- PR list ----------
 
 pub async fn pulls_list_page(state: AppState, req: Request) -> Response {

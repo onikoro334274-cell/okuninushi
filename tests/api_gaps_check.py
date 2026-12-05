@@ -4,24 +4,24 @@
 Boots the release binary against a throwaway data directory and
 verifies:
 
-  #9  - a non-member's API answer for an existing project is a 404
+      - a non-member's API answer for an existing project is a 404
         byte-identical to the answer for a nonexistent project
         (existence hiding, docs/security.md T-1), with the hint
         wording naming both causes
       - `okuninushi add-project-member` and
         `okuninushi create-ai-user --project` grant the membership
         that fixes the worker's 404 (bad key / bad role refused)
-  #11 - GET /api/v1/projects/:key/issues/:number fetches an issue
+      - GET /api/v1/projects/:key/issues/:number fetches an issue
         by its per-project (UI) number; /api/v1/issues/:id keeps
         working
-  #12 - GET /api/v1/statuses and /api/v1/trackers return the master
+      - GET /api/v1/statuses and /api/v1/trackers return the master
         lists (401 when unauthenticated); the issue list accepts
         `subject~` as a partial-match subject filter
-  #13 - time-entry activity validation accepts the project's own
+      - time-entry activity validation accepts the project's own
         activity names (a migrated 設計作業 entry seeded straight
         into the DB, mikazuchi-import style) on top of the seeded
         five, per project, and still refuses arbitrary new names
-  #14 - the header user label shows the login once when the display
+      - the header user label shows the login once when the display
         name equals it (or is "login (login)", the bootstrap
         admin's shape), and keeps "display (login)" otherwise;
         member pickers dedupe the same way
@@ -264,7 +264,7 @@ def main() -> int:
         koro = login_client(port, "koro", KORO_PW)
         check("setup: projects demo/second and user koro exist", True)
 
-        # ---------------- #14: header label dedupe -------------------
+        # ---------------- header label dedupe -------------------
         _, _, dash = admin.get("/")
         check("#14 header: display==login shows the login once",
               '<span class="user-name">admin</span>' in dash
@@ -288,7 +288,7 @@ def main() -> int:
         check("#14 assignee picker: no duplicated label",
               "admin (admin)" not in new_issue and ">admin</option>" in new_issue)
 
-        # ---------------- #9: non-member 404 --------------------------
+        # ---------------- non-member 404 --------------------------
         st_member, _, body_member = api(
             port, "GET", "/api/v1/projects/demo/issues", bearer(ai_token))
         st_ghost, _, body_ghost = api(
@@ -312,7 +312,7 @@ def main() -> int:
         stop_server(server)
         server = None
 
-        # ---------------- #9: membership CLI (server stopped) ---------
+        # ---------------- membership CLI (server stopped) ---------
         proc = run([BINARY, "add-project-member", "aibot", "demo"],
                    env=env, check_rc=False)
         check("#9 add-project-member grants membership (default developer)",
@@ -344,7 +344,7 @@ def main() -> int:
         check("#9 the refused --project run created no user (bot3 creatable now)",
               proc.returncode == 0, f"rc={proc.returncode} err={proc.stderr[:120]}")
 
-        # ------------- #13 seed: a migrated time entry ----------------
+        # ------------- seed: a migrated time entry ----------------
         # mikazuchi-import writes the source system's category names
         # straight into time_entries; reproduce that row directly.
         run([OMOIKANE_CLI, db_file, "insert", "time_entries",
@@ -356,7 +356,7 @@ def main() -> int:
         server, port = start_server(env, tmp)
         admin = login_client(port, "admin", ADMIN_PW)
 
-        # ---------------- #9: after membership ------------------------
+        # ---------------- after membership ------------------------
         st, _ = api_json(port, "GET", "/api/v1/projects/demo/issues",
                          bearer(ai_token))
         check("#9 after add-project-member the AI user can list issues",
@@ -374,7 +374,7 @@ def main() -> int:
         check("#9 bot2 is not a member of demo (404)",
               st == 404, f"status={st}")
 
-        # ---------------- #11: issue by number -------------------------
+        # ---------------- issue by number -------------------------
         st, by_number = api_json(
             port, "GET", f"/api/v1/projects/demo/issues/{issue_number}",
             bearer(ai_token))
@@ -396,7 +396,7 @@ def main() -> int:
         check("#11 by-number also enforces membership (404 for non-member)",
               st == 404, f"status={st}")
 
-        # ---------------- #12: statuses / trackers / subject~ ----------
+        # ---------------- statuses / trackers / subject~ ----------
         st, statuses = api_json(port, "GET", "/api/v1/statuses", bearer(ai_token))
         names = [s.get("name") for s in statuses.get("statuses", [])]
         check("#12 GET /api/v1/statuses lists the seeded statuses",
@@ -436,7 +436,7 @@ def main() -> int:
               st == 200 and len(lst.get("issues", [])) == 3,
               f"status={st} n={len(lst.get('issues', []))}")
 
-        # ---------------- #13: project activities ----------------------
+        # ---------------- project activities ----------------------
         te_url = f"/api/v1/issues/{issue_id}/time_entries"
         st, entry = api_json(port, "POST", te_url, bearer(ai_token), {
             "spent_on": "2026-12-02", "hours": 1.0,

@@ -2,9 +2,9 @@
 """Hayatama runner checks: token handling and shell config.
 
 Covers startup authentication errors (a 401 at startup is one clear line and an
-exit, not an endless poll), #29 (token_file and the documented
-precedence env > token_file > inline token) and #17 (the `shell`
-config parsing; the POSIX default stays /bin/sh -c).
+exit, not an endless poll), token_file and its precedence
+(env > token_file > inline token), and `shell` config parsing
+(the POSIX default stays /bin/sh -c).
 
 The 401 behaviour is exercised against a stub API in a subprocess;
 the config rules are checked by importing runner.py directly.
@@ -90,7 +90,7 @@ def main() -> int:
     try:
         mod = load_runner_module()
 
-        # --- #17: shell parsing --------------------------------------
+        # --- shell parsing --------------------------------------
         if os.name == "nt":
             check("#17 default shell on Windows is cmd /c",
                   mod.parse_shell(None) == ["cmd", "/c"])
@@ -103,7 +103,7 @@ def main() -> int:
               mod.parse_shell(["pwsh", "-NoProfile", "-Command"])
               == ["pwsh", "-NoProfile", "-Command"])
 
-        # --- #29: token_file + precedence ------------------------------
+        # --- token_file + precedence ------------------------------
         token_file = os.path.join(tmp, "token.txt")
         with open(token_file, "w") as fh:
             fh.write(GOOD + "\n")
@@ -135,7 +135,7 @@ def main() -> int:
             else:
                 os.environ["OKUNINUSHI_CI_TOKEN"] = saved_env
 
-        # --- #28: a bad token at startup is one line and an exit -------
+        # --- a bad token at startup is one line and an exit -------
         bad_cfg = write_cfg("bad.json", token="wrong-token",
                             poll_interval_secs=1, **base)
         proc = subprocess.run(
@@ -172,6 +172,72 @@ def main() -> int:
                 proc.wait(timeout=10)
             except subprocess.TimeoutExpired:
                 proc.kill()
+
+        # --- prelude + pass_env --------------------------------
+        class DummyApi:
+            def __init__(self):
+                self.logs = []
+
+            def send_log(self, job_id, text):
+                self.logs.append(text)
+                return False
+
+        def make_run(cfg, job_id=9901):
+            run = mod.JobRun(cfg, DummyApi(), {
+                "job_id": job_id, "timeout_secs": 30, "script": [],
+            })
+            os.makedirs(run.workdir, exist_ok=True)
+            return run
+
+        if os.name != "nt":
+            pcfg = mod.Config(write_cfg(
+                "prelude.json", token=GOOD,
+                prelude="PRELUDE_MARK=from-prelude", **base))
+            prun = make_run(pcfg)
+            rc = prun.run_shell(prun.job_env(),
+                                'test "$PRELUDE_MARK" = from-prelude')
+            check("#32 prelude runs before a per-line script entry",
+                  rc == 0, f"rc={rc}")
+            rc = prun.run_shell(
+                prun.job_env(),
+                'STEP=one\ntest "$PRELUDE_MARK" = from-prelude')
+            check("#32 prelude also applies to block-scalar entries",
+                  rc == 0, f"rc={rc}")
+            ncfg = mod.Config(write_cfg("noprelude.json", token=GOOD, **base))
+            nrun = make_run(ncfg, job_id=9902)
+            rc = nrun.run_shell(nrun.job_env(), 'test -z "$PRELUDE_MARK"')
+            check("#32 without a prelude nothing extra is defined",
+                  rc == 0, f"rc={rc}")
+
+        os.environ["HAYATAMA_PASSED_VAR"] = "passed-value"
+        os.environ["HAYATAMA_UNLISTED_VAR"] = "unlisted-value"
+        try:
+            ecfg = mod.Config(write_cfg(
+                "passenv.json", token=GOOD,
+                pass_env=["HAYATAMA_PASSED_VAR"], **base))
+            erun = make_run(ecfg, job_id=9903)
+            env = erun.job_env()
+            check("#32 pass_env variables reach the job environment",
+                  env.get("HAYATAMA_PASSED_VAR") == "passed-value")
+            check("#32 unlisted variables stay out of the job environment",
+                  "HAYATAMA_UNLISTED_VAR" not in env)
+            dcfg = mod.Config(write_cfg("defaultenv.json", token=GOOD, **base))
+            drun = make_run(dcfg, job_id=9904)
+            denv = drun.job_env()
+            check("#32 default config keeps the minimal environment",
+                  "HAYATAMA_PASSED_VAR" not in denv
+                  and "HAYATAMA_UNLISTED_VAR" not in denv)
+            if os.name != "nt":
+                rc = erun.run_shell(
+                    env, 'test "$HAYATAMA_PASSED_VAR" = passed-value')
+                check("#32 pass_env variable is visible to the script",
+                      rc == 0, f"rc={rc}")
+                rc = erun.run_shell(env, 'test -z "$HAYATAMA_UNLISTED_VAR"')
+                check("#32 unlisted variable is invisible to the script",
+                      rc == 0, f"rc={rc}")
+        finally:
+            os.environ.pop("HAYATAMA_PASSED_VAR", None)
+            os.environ.pop("HAYATAMA_UNLISTED_VAR", None)
     finally:
         server.shutdown()
         if not keep:

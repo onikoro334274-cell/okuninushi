@@ -167,6 +167,9 @@ settings.language: Language
 settings.language.ja: Japanese
 settings.save: Save
 settings.title: Settings
+settings.timezone: Time zone
+settings.timezone.note: "Leave empty to use the site default ({site}). Give a zone name (e.g. Asia/Tokyo) or a fixed offset (e.g. +09:00). Only fixed offsets are supported; regions with daylight saving time are shown at their standard-time offset."
+settings.timezone.error: That time zone is not valid. Use a zone name such as Asia/Tokyo or an offset such as +09:00.
 
 # ---- Issue list ----
 issue.col.estimated: Est. (h)
@@ -432,6 +435,13 @@ branches.heading: Branches
 branches.new_pr: New PR
 branches.title: Branches
 repo.branches: Branches
+repo.tags: Tags
+
+# ---- Tags ----
+tags.col.tag: Tag
+tags.empty: No tags
+tags.heading: Tags
+tags.title: Tags
 repo.pulls: Pull requests
 
 # ---- Pull requests ----
@@ -510,6 +520,8 @@ settings.notify.error.email: That email address does not look valid.
 settings.password.error.current: The current password is incorrect.
 settings.password.error.short: The new password must be at least 8 characters.
 settings.password.error.mismatch: The confirmation does not match the new password.
+password_required.title: Password change required
+password_required.note: This account must change its password at first sign-in. Other pages stay unavailable until a new password is set (API and git access are not affected).
 keys.title: SSH keys
 keys.note: Public keys for Git over SSH. A registered key can clone and push (push follows your project role).
 keys.col.fingerprint: Fingerprint
@@ -525,6 +537,11 @@ workflow.note: Trackers and statuses are site-wide definitions shared by every p
 workflow.trackers: Trackers
 workflow.statuses: Statuses
 workflow.transitions: Status transitions
+workflow.fill.title: Fill in the standard transitions
+workflow.fill.note: Adds only the missing pairs of the standard transition set (10 pairs) to every tracker. Transitions already present — including hand-adjusted ones — are never changed. Running it when nothing is missing adds nothing, so it is safe to repeat.
+workflow.fill.button: Add the missing standard transitions
+workflow.fill.result: "Standard transitions filled in: {details} ({total} added in total)"
+workflow.fill.none: No tracker needed filling (every tracker already has the full standard transition set).
 workflow.position: Position
 workflow.is_closed: Closed
 workflow.in_use: "In use ({count} issues) — cannot be deleted"
@@ -871,6 +888,9 @@ admin.site.env_disabled: Registration is disabled by the OKUNINUSHI_ALLOW_REGIST
 admin.site.registration.legend: User registration
 admin.site.registration.label: Allow new registrations
 admin.site.registration.note: When off, the registration page and its submission are refused with a polite notice. Existing users can still sign in.
+admin.site.password_change.legend: Password change at first sign-in
+admin.site.password_change.label: Require accounts created from now on to change their password at first sign-in
+admin.site.password_change.note: Applies to accounts created after this is turned on (admin screen, CLI, migration import). Existing accounts are unaffected. Only web sign-in is gated; API tokens and git authentication keep working with the initial password. AI accounts are exempt.
 admin.site.smtp.legend: Mail notifications (SMTP)
 admin.site.smtp.host: SMTP host
 admin.site.smtp.port: Port

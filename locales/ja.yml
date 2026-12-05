@@ -166,6 +166,9 @@ settings.language: 言語
 settings.language.ja: 日本語
 settings.save: 保存
 settings.title: 設定
+settings.timezone: タイムゾーン
+settings.timezone.note: "空欄にするとサイトの既定（{site}）を使います。地域名（例: Asia/Tokyo）か固定オフセット（例: +09:00）で指定できます。対応は固定オフセットのみで、夏時間のある地域も標準時のオフセットで表示されます。"
+settings.timezone.error: タイムゾーンの指定が正しくありません。Asia/Tokyo のような地域名か、+09:00 のようなオフセットで指定してください。
 
 # ---- チケット一覧 ----
 issue.col.estimated: 予定(h)
@@ -435,7 +438,14 @@ branches.heading: ブランチ一覧
 branches.new_pr: PRを作成
 branches.title: ブランチ
 repo.branches: ブランチ
+repo.tags: タグ
 repo.pulls: プルリクエスト
+
+# ---- タグ ----
+tags.col.tag: タグ
+tags.empty: タグがありません
+tags.heading: タグ一覧
+tags.title: タグ
 
 # ---- プルリクエスト ----
 issue.pulls: 関連プルリクエスト
@@ -513,6 +523,8 @@ settings.notify.error.email: メールアドレスの形式が正しくありま
 settings.password.error.current: 現在のパスワードが正しくありません。
 settings.password.error.short: 新しいパスワードは8文字以上にしてください。
 settings.password.error.mismatch: 確認用パスワードが一致しません。
+password_required.title: パスワードの変更が必要です
+password_required.note: このアカウントは初回ログイン時にパスワードの変更が必要です。新しいパスワードを設定するまで、他の画面は利用できません（API・git の利用には影響しません）。
 keys.title: SSHキー
 keys.note: Git over SSH 用の公開鍵です。登録した鍵で clone / push できます（push はプロジェクトの権限に従います）。
 keys.col.fingerprint: フィンガープリント
@@ -528,6 +540,11 @@ workflow.note: トラッカーとステータスは全プロジェクト共通�
 workflow.trackers: トラッカー
 workflow.statuses: ステータス
 workflow.transitions: ステータス遷移
+workflow.fill.title: 標準遷移の補充
+workflow.fill.note: 標準の遷移（10組）のうち不足している分だけを、すべてのトラッカーへ追加します。すでにある遷移（手で調整したものを含みます）は変更しません。不足がなければ何も増えないため、何度実行しても安全です。
+workflow.fill.button: 不足している標準遷移を追加
+workflow.fill.result: "標準遷移を補充しました：{details}（合計 {total} 件追加）"
+workflow.fill.none: 補充が必要なトラッカーはありませんでした（すべてのトラッカーに標準遷移がそろっています）。
 workflow.position: 順序
 workflow.is_closed: 終了扱い
 workflow.in_use: "使用中（{count}件）のため削除できません"
@@ -874,6 +891,9 @@ admin.site.env_disabled: 環境変数 OKUNINUSHI_ALLOW_REGISTRATION で登録が
 admin.site.registration.legend: ユーザー登録
 admin.site.registration.label: 新規登録を受け付ける
 admin.site.registration.note: 止めると、登録画面と登録の送信が丁寧な案内文で断られるようになります。既存ユーザーのログインには影響しません。
+admin.site.password_change.legend: 初回ログインでのパスワード変更
+admin.site.password_change.label: 新規作成アカウントに初回ログインでのパスワード変更を必須にする
+admin.site.password_change.note: オンにした後に作成されたアカウント（管理画面・CLI・移行取り込み）が対象です。既存アカウントには影響しません。強制されるのは Web ログインだけで、API トークン・git 認証は初期パスワードのまま使えます。AI アカウントは対象外です。
 admin.site.smtp.legend: メール通知（SMTP）
 admin.site.smtp.host: SMTPホスト
 admin.site.smtp.port: ポート

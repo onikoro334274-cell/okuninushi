@@ -221,6 +221,60 @@ fn sync_dir(dir: &Path) {
     let _ = dir;
 }
 
+/// Force owner-only permissions on a whole data tree:
+/// directories become 0700 and files become
+/// 0600 (0700 when the file carries an execute bit, e.g. a plugin
+/// helper, so executability survives without opening access).
+/// Symlinks are not followed and not chmodded.
+///
+/// Why normalise instead of preserving the pre-restore (or
+/// archived) modes: extraction used to take each entry's mode
+/// from the archive and the staging directory's mode from the
+/// process umask, so a restore on a machine with umask 002 landed
+/// the data directory at 0775 — group-readable database, journals
+/// and repositories. The data
+/// directory's confidentiality must not depend on where the
+/// backup was taken or on the restoring shell's umask, so
+/// restore always ends in the documented state (README: data
+/// directory 700, owner only). Errors are reported but a single
+/// un-chmoddable entry does not fail the restore — the caller
+/// surfaces the first error as a warning.
+#[cfg(unix)]
+fn enforce_private_permissions(root: &Path) -> Result<(), String> {
+    use std::os::unix::fs::PermissionsExt;
+    fn walk(dir: &Path) -> Result<(), String> {
+        for entry in fs::read_dir(dir).map_err(|e| format!("read dir {}: {e}", dir.display()))? {
+            let entry = entry.map_err(|e| format!("read dir {}: {e}", dir.display()))?;
+            let path = entry.path();
+            let md = fs::symlink_metadata(&path)
+                .map_err(|e| format!("stat {}: {e}", path.display()))?;
+            let ft = md.file_type();
+            if ft.is_symlink() {
+                continue;
+            }
+            if ft.is_dir() {
+                fs::set_permissions(&path, fs::Permissions::from_mode(0o700))
+                    .map_err(|e| format!("chmod {}: {e}", path.display()))?;
+                walk(&path)?;
+            } else if ft.is_file() {
+                let executable = md.permissions().mode() & 0o111 != 0;
+                let mode = if executable { 0o700 } else { 0o600 };
+                fs::set_permissions(&path, fs::Permissions::from_mode(mode))
+                    .map_err(|e| format!("chmod {}: {e}", path.display()))?;
+            }
+        }
+        Ok(())
+    }
+    fs::set_permissions(root, fs::Permissions::from_mode(0o700))
+        .map_err(|e| format!("chmod {}: {e}", root.display()))?;
+    walk(root)
+}
+
+#[cfg(not(unix))]
+fn enforce_private_permissions(_root: &Path) -> Result<(), String> {
+    Ok(())
+}
+
 fn sha256_file(path: &Path) -> Result<String, String> {
     let mut f = File::open(path).map_err(|e| format!("open {}: {e}", path.display()))?;
     let mut h = Sha256::new();
@@ -579,10 +633,7 @@ impl Manifest {
 
     fn from_json(text: &[u8]) -> Result<Manifest, String> {
         let root = parse_json(text).map_err(|e| format!("manifest is not valid JSON: {e}"))?;
-        if !matches!(
-            root.get("format").and_then(|v| v.as_str()),
-            Some("okuninushi-backup")
-        ) {
+        if root.get("format").and_then(|v| v.as_str()) != Some("okuninushi-backup") {
             return Err("not an okuninushi backup archive (bad manifest format)".into());
         }
         let version = root
@@ -1548,9 +1599,22 @@ pub fn restore_archive(
             );
         }
     }
+    // Owner-only permissions on the restored tree: the
+    // extraction above preserved archived modes and
+    // the staging dir took the process umask, either of which can
+    // leave the data directory group/other-readable. Normalise
+    // unconditionally; a chmod failure is a loud warning, not a
+    // failed restore (the data itself is already in place).
+    let perm_note = match enforce_private_permissions(data_dir) {
+        Ok(()) => String::new(),
+        Err(e) => format!(
+            "\nwarning: could not force owner-only permissions on {}: {e}",
+            data_dir.display()
+        ),
+    };
     sync_dir(&parent);
     Ok(format!(
-        "restored {} (created {}, okuninushi {}, {} files, {} bytes) into {}\n{}{}",
+        "restored {} (created {}, okuninushi {}, {} files, {} bytes) into {}\n{}{}{}",
         archive.display(),
         manifest.created_at,
         manifest.okuninushi_version,
@@ -1559,6 +1623,7 @@ pub fn restore_archive(
         data_dir.display(),
         pre_restore_note,
         extra_note,
+        perm_note,
     ))
 }
 

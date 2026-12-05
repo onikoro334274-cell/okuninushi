@@ -1,6 +1,6 @@
 # Okuninushi 設計
 
-版：2.24（変更の履歴は CHANGELOG.md を参照）目的：GitHub／GitLab風のGitホスティングに、Redmineのチケット・工数・ナレッジ（Wiki）を統合し、AIがコミットやチケット操作を行える、自分専用の開発基盤を作る。
+版：2.29（変更の履歴は CHANGELOG.md を参照）目的：GitHub／GitLab風のGitホスティングに、Redmineのチケット・工数・ナレッジ（Wiki）を統合し、AIがコミットやチケット操作を行える、自分専用の開発基盤を作る。
 
 ---
 
@@ -360,6 +360,64 @@ DBスキーマ変更なし。移行で新規に作られたトラッカーが「
 - **fetch の login 補完**：`migration/fetch_redmine.py` に `--login ID=LOGIN`（複数回指定可）を追加した。自動補完の後・参照伝播（fill_refs）の前に適用されるため、メンバーやノート著者の埋め込み参照にも効く。対象 ID が無い場合は警告、形式不正はエラーにする
 - **検証**：tests/ci_check.py で確認する（タグパイプラインの作成・グロブ不一致の不発・`CI_COMMIT_TAG` の伝播、pending の認証マトリクス、実ランナーでの成果物一式——ブロック文字列の変数持続、成功時・失敗時の after_script、成果物4件のダウンロード照合。同スイート 74/74）。tests/runner_check.py（shell 解析・token_file 優先順位・401 終了）。tests/api_gaps_check.py（遷移拒否エラー・ISO 時刻）。tests/backup_cli_check.py（backup／restore）。tests/migration_check.py（初期パスワード集約・遷移の補充）。migration/tests/test_fetch.py（`--login`）。hayatama_config の単体テスト
 
+### 5.25 修正バッチ
+
+運用で見つかった不具合・要望に基づく修正。DBの保持形式は従来どおり（保持は unix 時刻のまま等）。スキーマ追加は追加型ステップ `0025_user_timezones`・`0026_password_change_required` のみ。
+
+- **互換の読み替えの除去**：改名前の名称に由来する互換（旧DBファイル名の読み替え・旧バックアップ形式と旧バージョンキー・旧環境変数の読み替え・旧CI設定名へのフォールバック・旧ファイルマジック／旧セグメントマジックの読み取り）をすべて外した。同梱サンプルテーマは改名し（表示名「サンプルダーク」）、保存済みの旧テーマIDはテーマ解決の入口で現行IDへ読み替えてその場で書き戻す設定移行を入れた。スキーマ手順名は本体と取り込み道具で食い違っていた物を現行名に統一した（追加型ステップのため、旧名だけを持つ既存DBも無変換で開け、現行名が追加で記録される）。外す前に、旧マジックのままだったDBは現行版の compact で新マジックへ移行済み（行数は移行前後で一致）。
+- **時刻の現地時間表示**：新モジュール `tz.rs`。外部ライブラリ・tzデータベースなしで、ゾーンを「固定オフセット（分）＋表示ラベル」に解決する（地域名は主要地域の表で標準時オフセットへ対応付け、オフセット表記も受理）。解決順序は ユーザー設定（新テーブル `user_timezones`、設定画面で変更可）→ サイト既定（環境変数 `OKUNINUSHI_TIMEZONE`）→ UTC。未設定時は従来表示と完全一致。夏時間でオフセットが変わる地域は対象外（標準時オフセットで通年表示）と明記。日付で区切る箇所（工数一覧の月・当日列、工数入力の既定作業日、クイックアクションの作業日、チケット／かんばんの期日超過、ガントの今日線、祝日の当年判定、CSV）は表示ゾーンの日付で区切る。`spent_on` は暦日の文字列のため変換しない（既定値を表示ゾーンの今日にする）。API の `*_at_iso` は UTC のまま。
+- **ログアウト後の戻る表示（不具合修正）**：応答経路の中央（kunitokotachi の security_headers）で、text/html 応答に `Cache-Control: no-store` を付与する。未認証HTMLにも一律に付け、静的アセット・API・CSV等には付けない。セッションのサーバー側削除と Cookie 消去は従来どおり（docs/security.md T-16）。
+- **標準遷移の補充操作**：標準遷移（10組）の定義を `workflow_def.rs` に一本化し、本体シードと取り込み道具で共有。管理画面のボタン（`POST /:key/workflow/fill-transitions`）と CLI `okuninushi fill-standard-transitions` から、全トラッカーへ不足分だけを冪等に追加できる（調整済みワークフローは上書きしない）。結果はトラッカーごとの追加件数で提示する。
+- **restore・更新後の権限**：restore の展開がアーカイブ記録のモードと umask に依存していたことが根本原因と確定。復元完了後にツリー全体を所有者のみにそろえる（ディレクトリ700／ファイル600／実行ファイル700、シンボリックリンクは追わない）不変条件を復元側で保証する。update.sh のスモークに「data が 700 か」の確認（警告のみ・自動修正しない）と、専用ランナーユーザーが存在するホストでのみ DB が読めないことの任意確認を追加した。
+- **タグ一覧**：`git_ops::list_tags` とタグ一覧画面を追加し、リポジトリヘッダの ref 切替にタグの optgroup を追加（タグが無い場合は従来描画と同一）。あわせてリポジトリホームが `?ref=` を無視していた不具合を直し、ツリー・ファイル・コミット一覧でタグ ref が効くようにした。
+- **runner の prelude／pass_env**：`runner.json` に `prelude`（各 script と同じシェル呼び出し内へ前置き。ブロック記法・行実行・after_script のすべてに効く）と `pass_env`（ランナー環境から引き継ぐ変数名のリスト。未指定時は従来どおり最小限）を追加。
+- **404 の理由の記録**：応答文は存在秘匿のため不変更。非メンバー拒否を全経路（画面・API・git）で共通の構造化アクセスログ（`access_log.rs`、経路・ユーザー・プロジェクト・対処コマンドを含む1行）に統一した。管理画面への集約は、汎用のアクセスログ保存が既存に無いため見送り、理由を docs/security.md §2.2 に明記した。
+- **初回パスワード変更の強制**：サイト設定 `force_password_change`（既定オフ）として実装。オンの間に作成されたアカウント（AI アカウントは常に対象外）にだけフラグ（新テーブル `user_password_flags`）が付き、Web でのみ変更画面へ誘導して完了まで他画面へ進めない。API トークン・git 認証は止めない。既存アカウントへの遡及はない。
+- **検証**：専用スイート tests/timezone_check.py（19件）・tests/workflow_fill_check.py（13件）・tests/access_log_check.py（9件）・tests/password_change_check.py（18件）を追加し run_all に登録。security（71件）・E2E（273件）・backup CLI（35件）・runner（17件）等への追加分を含め全スイート合格。
+
+### 5.26 インストーラー
+
+導入・更新・削除を1本のスクリプト `install.sh`（リポジトリ root、SSH 越しの 1 コマンド更新 `update.sh` とは別物）に集約した。手順書は docs/install.md（AI がそのまま読んで実行できる形）。DBスキーマ変更なし。
+
+- **サブコマンドと安全装置**：`install` / `update` / `uninstall`。共通オプション `--dry-run`（差分つきで何も変えない）・`--yes`（確認省略）・`--print-commands`（人が手で打てる最小手順を出す。自動判定で止められた場合の逃げ道）。冪等が原則で、ファイルは中身とモードを比べて同じなら触らず、違う既存ファイルは `<root>/install-backup/<日時>/`（700）に控えを取ってから置き換える。対象は Debian 系・systemd・aarch64／x86_64。
+- **導入物と配置**：バイナリ5本（okuninushi・omoikane-cli・mikazuchi 3本）・locales・**themes**・plugins・hayatama（runner.py）・yatagarasu（worker.py・executors.py）。配布バイナリ前提で配置元は `--source-dir` で受ける（リポジトリのチェックアウトも可）。`--build` のときだけソースビルドし、`systemd-run` で MemoryMax／CPUQuota／Nice を付けて包む。target/ は使い回す（`cargo clean` をしないことを手順書に明記）。専用ユーザー okuninushi／hayatama／yatagarasu（system・nologin）。`<root>` は 711、data・backups・tmp は 700 で okuninushi 所有（データの権限事故の本質的な対策）。
+- **環境ファイルと初回管理者**：`okuninushi.env`（600、`OKUNINUSHI_ALLOW_REGISTRATION=0` を含む）。初回管理者パスワードは乱数生成（`--admin-password` で指定可）して `initial-admin-password.txt`（600）にだけ置き、値は画面・ログに出さない。管理者作成後に環境ファイルから `ADMIN_USER`／`ADMIN_PASSWORD` を外して再起動する。
+- **ユニットと登録**：systemd ユニット3本（各 User、Restart=on-failure、NoNewPrivileges、PrivateTmp、RequiresMountsFor=<root>、ランナー／AI は After=okuninushi.service）。置く前に `systemd-analyze verify`、`systemctl enable` まで行う。ランナー登録用に本体へ CLI `create-runner`（`create-ai-user` と同型、トークンは1回だけ表示、プロジェクトキーは作成前に全件解決し、不正なら何も作らない）を新設し、インストーラーは token_file 形式（`runner.json` 600＋`token.txt` 600）で配置する。AI アカウントは `create-ai-user --project` でメンバーまで作る（プロジェクトが無い場合は警告してメンバーなしで作成し、対処コマンドを示す）。`--no-ci`／`--no-ai` で省略可。**ランナーの対象プロジェクトは導入時に必ず聞き、空なら全プロジェクト対象である旨を警告する**。同じ機械にランナーを置く場合の警告も出す。AI ワーカーの初期設定は executor=demo・targets 空で、実作業前の編集が必要な旨を明示する。
+- **ファイアウォールとバックアップ**：ufw がある場合のみ、アプリ（と SSH 追加ポート）の許可を `--allow-cidr` の LAN CIDR と tailscale0 だけにし、既存規則は変えない。追加した規則は状態ファイルに記録し uninstall でその分だけ消す。バックアップは systemd timer（毎日、既定 03:30、世代管理 既定7）で、整合のため stop→backup→start が既定（`--backup-mode hot` で稼働中バックアップに切替可）。
+- **SSH の git（--with-ssh-git のときだけ）**：git ユーザー（シェル /bin/sh、home は root 所有）、root 所有の固定入口 `okuninushi-ssh-shell`、sudoers 1行（＋SSH_ORIGINAL_COMMAND の env_keep と !use_pty の Defaults）を `/etc/sudoers.d/okuninushi-git` に、AuthorizedKeysCommand 用の書き換えスクリプト（本体の出す command= を固定入口への sudo 呼び出しに書き換える。実行ユーザーは okuninushi で、data の 700 を保つ）、sshd の Match User git の drop-in。sudoers は置く前に `visudo -c -f`、sshd は置いた後に `sshd -t` で検査し、通らなければ置いた物をすべて外して中止する。既存の Port や認証設定は書き換えず、反映は reload のみ。Tailscale SSH（RunSSH）を検出したら警告し、別ポート（例 2223）の追加を提案する。追加する場合は元の 22 も必ず書く（docs/install.md に併用時の注意）。
+- **update**：update.sh の手順を一般化した（件数の控え→待ちジョブ0の確認→停止→data バックアップ→.prev 退避→差し替え→起動→スモーク＋件数比較→失敗なら戻す）を、systemd・パス・ユニット名・ポートを設定（インストーラーの状態ファイルと引数）から読む形にした。差し替え対象には locales と **themes** も含める（テーマの同期漏れを防ぐため）。更新後に data が 700 であることを確認し、違えば戻す。停止時間を表示する。update.sh 自体も SSH 越しの更新用に残す。
+- **uninstall**：ユニット停止・無効化、ユニット・sshd 設定・sudoers・入口スクリプト・ufw 追加分の削除。データとバックアップは既定で残し、`--purge-data` のときだけ件数・容量表示と確認つきで消す。`--remove-users` で専用ユーザー（git 含む）も消す。`uninstall --dry-run` も動く。
+- **Windows ランナー**：`hayatama/install-runner.ps1`。Python／git の確認、runner.py と設定の配置、token_file（自分だけ読める ACL）、shell=pwsh と prelude（UTF-8＋ErrorActionPreference=Stop）／pass_env、対象プロジェクトを必ず聞く、起動前に待ちジョブ確認。常駐はタスクスケジューラ（ログオン時・窓なし）か手動起動かを選べる。対象の制限そのものはサーバー側の保持のため、管理画面の設定と一致させる旨と控えファイル（runner-scope.txt）を残す。
+- **スモーク**：導入・更新の最後に表で出す（/login 200・ユニット active・data 700・ランナーユーザーから DB が読めないこと）。
+- **検証**：専用スイート tests/installer_check.py（75件）を新設し run_all に登録。systemd の無い環境でも検証できるよう、インストーラーは全ての外部コマンドを PATH 経由で呼び、システムディレクトリを引数で差し替え可能にした。テストは systemctl／useradd／ufw／sshd／visudo／curl／tailscale 等をスタブにしたサンドボックスで、dry-run の無変更・install 完走・2回目の差分なし（冪等）・sshd 検証失敗時の巻き戻し・update の差し替え・uninstall でデータが残ること・--print-commands の出力を確認する。本体の create-runner CLI の実機確認（未知プロジェクト拒否・重複拒否・トークン発行）も同スイートに含む。全スイート合格。
+
+### 5.27 差分取り込みの更新・削除伝播とCI成果物の受け渡し
+
+差分取り込みでの既存行の更新・削除の伝播と、後段ジョブへの成果物の受け渡しの実装。**DBスキーマ・ディスク形式の変更はなし**（同期のベースラインは DB の外のサイドカー・ファイルに置く方式を採った）。
+
+- **同期伝播（opt-in）**：mikazuchi-import の `--incremental` に `--sync-updates`／`--sync-deletes`（両方の省略形 `--sync`）を追加した。**既定は両方オフ**で、付けない差分取り込みは従来の追記型のまま変わらない。対象はチケット（親リンク含む）・ノート・工数・Wiki（版単位）・PR で、KB とプロジェクト行・メンバーは従来どおり追記型のみ。競合判定は**ベースライン照合**：取り込み時に各行の内容ハッシュ（FNV-1a、対象はマッピング後の移行先フィールド）を取り込んだ時点の値で記録し、同期時にベースライン／現在の移行先／現在の移行元の3者を比べる。移行先がベースラインと一致し移行元だけが変わっていれば伝播し、移行先がベースラインから変わっていれば**ローカル編集ありとして上書きも削除もせず競合としてレポート（`sync_conflicts`、種別・識別子・理由入り）に残してスキップ**する。更新日時の比較は採らなかった（ローカル編集はローカルの時計で刻まれるため移行元の更新日時とは比較できない）。ベースラインの置き場所は `<データディレクトリ>/migration-sync/<プロジェクトキー>.json`（インポーター所有のサイドカー。プロジェクトのバッチがコミットされた後にだけ書き換え、ロールバック時は破棄）。同期機能の導入前に取り込んだ行はベースラインが無いため、両側一致なら採用、食い違えば競合（安全側）。ノート・工数の同一性は（ユーザー・作成日時〔工数は作業日も〕）で、内容だけ変わったものはその場で書き換える。チケット削除は配下のノート・工数・紐付け・検索ドキュメントごとで、本体か配下のどれか1つでもローカル変更があればチケットごと競合。ローカルで作られた行（ベースライン無し）は削除対象に決してならない。削除伝播は export がプロジェクト全量であることが前提（docs/migration.md に明記）。同じ export の再実行では更新・削除は二度起きない（冪等）。レポートに `issues_updated`／`issues_deleted`／`journals_updated`／`journals_deleted`／`time_entries_updated`／`time_entries_deleted`／`wiki_updated`／`wiki_deleted`／`pull_requests_updated`／`pull_requests_deleted` と `sync_conflicts` が出る
+- **成果物の受け渡し**：ジョブキー `downloads: [ジョブ名]` を追加した（**前段ジョブ名の明示指定のみ**の最小形。前ステージ全部の自動ダウンロードは、要らない成果物まで混ざるため採らなかった）。存在しないジョブ名・自ジョブ名・重複は設定エラー。サーバーはジョブ仕様に `downloads` を載せ、取得 API（`GET /api/v1/ci/jobs/:id/artifacts` 一覧／同 `/:artifact_id` 実体）を追加した。認証は既存のランナー認証（実行中かつ自ランナーがクレームしたジョブのみ）で、返るのは同一パイプライン内で `downloads` に列挙したジョブの成果物だけ。ランナーは checkout 直後・script 実行前に、成果物を相対パスのままワークスペースへ展開する。**指定したジョブの成果物が1つも無い場合（未アップロード／期限切れ／掃除済み）は、そのジョブは script を実行せず失敗**とし、理由をログに残す（入力欠落のまま成功扱いにしないため）
+- **検証**：tests/migration_check.py に同期伝播の再現を追加（移行元だけの変更〔件名・ノート・工数〕が伝播する、ローカル編集したチケットは更新競合で残る、未変更チケットの削除が伝播する、ローカル変更チケットは削除競合で残る、フラグ無しでは何も起きない、再実行で件数が変わらない冪等性。同スイート 75/75）。tests/ci_check.py に受け渡しの実ランナー確認を追加（前段の成果物が後段のワークスペースで読める、指定していないジョブの成果物は混ざらない、成果物が無い指定ではジョブが script 実行前に失敗する。同スイート 80/80）。hayatama_config の単体テストに downloads の解析・検証を追加（13件）。全スイート合格
+
+### 5.28 文書とコードコメントの清書そろえ
+
+README・DESIGN・CHANGELOG・docs 配下の文書とコード内コメント（Rust／Python／シェル）を清書した。機能・DBスキーマ・ディスク形式の変更はない。
+
+- **文言の統一**：開発工程の番号や課題番号への参照、実施時期や特定の環境に固有の記述、旧称の残りを除き、仕様の記述は現在形にそろえた。事実関係は現行仕様（5.25〜5.27節を含む）のまま変えていない
+- **ファイル名の統一**：設計資料のファイル名から日付を外した（`docs/ci-design.md`・`docs/plugin-provider-design.md`）
+- **追加ファイル**：`LICENSE`（MIT）と `.gitignore` を追加した
+- **構成の統一**：開発フェーズ表は外し、変更の履歴は CHANGELOG に一本化した。互換方針の記述は現行仕様として10節に残した
+
+### 5.29 メタデータとREADME拡充
+
+あわせて 5.25〜5.27 の新機能について README の記載を補った。機能・DBスキーマ・ディスク形式の変更はない。
+
+- **Cargo.toml のメタデータ**：5クレート（kunitokotachi／ukihashi／omoikane／okuninushi／mikazuchi）の `[package]` に `license = "MIT"` と `authors = ["onikoro334274-cell"]` を追加し、LICENSE の権利者表記とそろえた
+- **エラーメッセージの参照先**：SQLite 形式のDBを開いたときのエラーメッセージ末尾を、README の「移行」節を指す文言（`see the "移行" section of README`）へ差し替えた
+- **README の機能総論**：工数の総論・Wiki の総論を入れ、「かんばん・ガント」節を新設した（プロジェクト横断の担当ボード `/my/board` を含む）
+- **README への新機能の追記**：インストーラー `install.sh` の節を新設し、移行の差分取り込み（`--incremental`）と同期伝播（`--sync-updates`／`--sync-deletes`、ベースライン照合による競合の扱い）、CI のタグ契機・`after_script`・`artifacts`・`downloads`・ランナーの対象プロジェクト限定を追記した。表示タイムゾーン（5.25）は記載済みのため対象外
+- **メモリ使用量の実測と英サマリの修正**：README 冒頭の英サマリにあった「~110 MB RAM」は未検証だったため、1 GB のインスタンスで実測した。本体プロセス単体のアイドル時 RSS は約 8 MB（PSS 約 6.4 MB）で、ukihashi・CI ランナー・AI ワーカーは計測時には常駐していない。英サマリは実測に即した表現へ改めた
+
 ## 6. データモデル（主要テーブルのみ）
 
 | テーブル | 主な列 |
@@ -492,7 +550,6 @@ DBスキーマ変更なし。移行で新規に作られたトラッカーが「
 
 ## 10. 名前（神名の対応）
 
-
 機能対応の神名（日本神話）で統一し、神名のローマ字表記を内部識別子（バイナリ名・クレート名・モジュール名・環境変数・HTTPヘッダー・CI設定ファイル名）に使う。ukihashi は Ame-no-Ukihashi（天浮橋）の短縮形。DB内のデータ識別子（テーブル名 `ci_runners`、スキーマステップ名の一部）は記録済みデータとの整合のため変更しない。
 
 | 対象 | 神名 | ローマ字名／内部ID | 対応づけの理由 |
@@ -512,3 +569,4 @@ DBスキーマ変更なし。移行で新規に作られたトラッカーが「
 | 認証・堅牢化 | フツヌシ（経津主神） | **futsunushi**（モジュール `futsunushi`／`futsunushi_totp`） | 剣の守護神。守り |
 | バックアップ／リストア | ウケモチ（保食神） | **ukemochi**（モジュール） | 保ち蓄える神。データの保全 |
 
+**互換方針**：Omoikane のファイルマジックは現行マジック `OMOIKANE`／`OMOJRN01` のみを読み書きする。DBファイルは `okuninushi.db`（とそのジャーナルセグメント）のみを対象とする。CI設定は `.okuninushi-ci.yml` のみを読む。環境変数は `OKUNINUSHI_*`／`OMOIKANE_*` のみを読む。バックアップアーカイブは現行形式（format `okuninushi-backup`、`okuninushi.db` エントリ）のみ復元できる。DB内のデータ識別子は、テーブル名 `ci_runners` を据え置き、スキーマステップ名は `0008_omoikane_phase_d` に統一した（本体のスキーマ手順は追加型＝無い名前を足すだけのため、旧名だけを持つ既存DBも無変換で開ける）。あわせて同梱サンプルテーマの改名に伴い、サイト設定に保存済みの旧テーマIDは、テーマ解決の入口で現行IDへ読み替えて保存し直す移行を置く（設定値の移行であり、旧名の恒常的なフォールバックではない）。

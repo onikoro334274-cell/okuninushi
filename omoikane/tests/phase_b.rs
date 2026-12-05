@@ -188,10 +188,10 @@ fn sql_join() {
         ],
     )
     .unwrap();
-    db.execute_sql("INSERT INTO authors VALUES ('ひかり', 'JP'), ('ころ', 'JP'), ('nobody', 'US')")
+    db.execute_sql("INSERT INTO authors VALUES ('凛', 'JP'), ('ころ', 'JP'), ('nobody', 'US')")
         .unwrap();
     db.execute_sql(
-        "INSERT INTO books VALUES ('DB自作入門', 'ひかり'), ('Git運用メモ', 'ひかり'), ('旅日記', 'ころ')",
+        "INSERT INTO books VALUES ('DB自作入門', '凛'), ('Git運用メモ', '凛'), ('旅日記', 'ころ')",
     )
     .unwrap();
 
@@ -199,7 +199,7 @@ fn sql_join() {
         .execute_sql(
             "SELECT books.title, authors.country FROM books \
              JOIN authors ON books.author_name = authors.name \
-             WHERE authors.name = 'ひかり' ORDER BY books.title",
+             WHERE authors.name = '凛' ORDER BY books.title",
         )
         .unwrap();
     match result {
@@ -400,7 +400,7 @@ fn foreign_key_checks() {
         ],
     )
     .unwrap();
-    db.insert("users", vec![Value::Text("ひかり".into())], "{}")
+    db.insert("users", vec![Value::Text("凛".into())], "{}")
         .unwrap(); // rowid 1
     db.insert("users", vec![Value::Text("ころ".into())], "{}")
         .unwrap(); // rowid 2

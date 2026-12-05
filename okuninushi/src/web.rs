@@ -69,29 +69,16 @@ pub(crate) fn url_encode(s: &str, keep_slash: bool) -> String {
     out
 }
 
-/// Format a unix timestamp as "YYYY-MM-DD HH:MM UTC" (no chrono dependency).
+/// Format a unix timestamp for display in the current display
+/// time zone: "YYYY-MM-DD HH:MM JST" for a
+/// Japan-time viewer, "YYYY-MM-DD HH:MM UTC" when nothing is
+/// configured (the historical format). The stored value stays a
+/// Unix timestamp; only the rendering shifts (see tz.rs).
 pub fn fmt_ts(ts: i64) -> String {
-    let days = ts.div_euclid(86_400);
-    let secs = ts.rem_euclid(86_400);
-    let z = days + 719_468;
-    let era = z.div_euclid(146_097);
-    let doe = z.rem_euclid(146_097);
-    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
-    let y = yoe + era * 400;
-    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
-    let mp = (5 * doy + 2) / 153;
-    let d = doy - (153 * mp + 2) / 5 + 1;
-    let m = if mp < 10 { mp + 3 } else { mp - 9 };
-    let year = if m <= 2 { y + 1 } else { y };
-    format!(
-        "{:04}-{:02}-{:02} {:02}:{:02} UTC",
-        year,
-        m,
-        d,
-        secs / 3600,
-        (secs % 3600) / 60
-    )
+    crate::tz::current_tz().format(ts)
 }
+
+
 
 /// ISO 8601 (UTC) rendering of a unix timestamp, for the API's
 /// `*_iso` companion fields. The unix
@@ -1564,7 +1551,17 @@ pub(crate) fn load_project_for(
 ) -> Option<(Project, String)> {
     let conn = state.db.lock().ok()?;
     let project = db::project_by_key(&conn, key).ok()??;
-    let role = db::member_role(&conn, project.id, user).ok()??;
+    let role = match db::member_role(&conn, project.id, user).ok()? {
+        Some(r) => r,
+        None => {
+            // Existence hiding: the page
+            // answers the same 404 as a missing project, but the
+            // server log records the real reason in structured
+            // form for the operator.
+            crate::access_log::log_not_member("web", user, &project);
+            return None;
+        }
+    };
     Some((project, role))
 }
 
@@ -2431,6 +2428,49 @@ fn branch_switch(ctx: &RepoCtx, refname: &str, action: &str, path: Option<&str>)
         let sel = if b == refname { " selected" } else { "" };
         opts.push_str(&format!("<option value=\"{}\"{}>{}</option>", esc(b), sel, esc(b)));
     }
+    // Tags: when the repository has tags, they join
+    // the same switcher in their own <optgroup>, submitting the tag
+    // name as `?ref=` exactly like a branch — the tree/blob/commits
+    // handlers resolve any ref, not just branches. A repository
+    // without tags renders the switcher exactly as before (no
+    // extra UI). When a branch and a tag share a name, the branch
+    // option wins the `selected` mark and git resolves the name to
+    // the branch, matching `git rev-parse` ambiguity rules.
+    let tags = git_ops::list_tags(&ctx.disk);
+    if !tags.is_empty() {
+        let lang0 = &ctx.user.locale;
+        let mut branch_opts = String::new();
+        for b in &branches {
+            let sel = if b == refname { " selected" } else { "" };
+            branch_opts.push_str(&format!(
+                "<option value=\"{}\"{}>{}</option>",
+                esc(b),
+                sel,
+                esc(b)
+            ));
+        }
+        let mut tag_opts = String::new();
+        for t in &tags {
+            let sel = if t == refname && !branches.iter().any(|b| b == t) {
+                " selected"
+            } else {
+                ""
+            };
+            tag_opts.push_str(&format!(
+                "<option value=\"{}\"{}>{}</option>",
+                esc(t),
+                sel,
+                esc(t)
+            ));
+        }
+        opts = format!(
+            "<optgroup label=\"{}\">{}</optgroup><optgroup label=\"{}\">{}</optgroup>",
+            esc(&i18n::t(lang0, "repo.branches")),
+            branch_opts,
+            esc(&i18n::t(lang0, "repo.tags")),
+            tag_opts
+        );
+    }
     let select = format!("<select name=\"ref\" data-branch-switch>{}</select>", opts);
     let hidden = match path {
         Some(p) if !p.is_empty() => format!(
@@ -2452,6 +2492,18 @@ fn branch_switch(ctx: &RepoCtx, refname: &str, action: &str, path: Option<&str>)
 
 fn repo_header(ctx: &RepoCtx, refname: &str, switch_action: &str, switch_path: Option<&str>) -> String {
     let lang = &ctx.user.locale;
+    // Tag list link: only when the repository
+    // actually has tags — a tagless repository shows no extra UI.
+    let tags_link = if git_ops::list_tags(&ctx.disk).is_empty() {
+        String::new()
+    } else {
+        format!(
+            " · <a href=\"/{}/{}/tags\">{}</a>",
+            esc(&ctx.project.key),
+            esc(&ctx.repo.name),
+            i18n::t(lang, "repo.tags")
+        )
+    };
     let delete_link = if ctx.role == "admin" {
         format!(
             " · <a href=\"/{}/{}/delete\">{}</a>",
@@ -2466,7 +2518,7 @@ fn repo_header(ctx: &RepoCtx, refname: &str, switch_action: &str, switch_path: O
         "<h1><a href=\"/{}\">{}</a> / {}</h1>\
          {}\
          <p><a href=\"/{}/{}\">{}</a> · <a href=\"/{}/{}/commits?ref={}\">{}</a> · \
-         <a href=\"/{}/{}/branches\">{}</a> · <a href=\"/{}/{}/pulls\">{}</a> · \
+         <a href=\"/{}/{}/branches\">{}</a>{} · <a href=\"/{}/{}/pulls\">{}</a> · \
          <a href=\"/{}/{}/search\">{}</a>{}</p>\
          <p>clone: <code>http://&lt;host&gt;/{}/{}.git</code></p>",
         esc(&ctx.project.key),
@@ -2483,6 +2535,7 @@ fn repo_header(ctx: &RepoCtx, refname: &str, switch_action: &str, switch_path: O
         esc(&ctx.project.key),
         esc(&ctx.repo.name),
         i18n::t(lang, "repo.branches"),
+        tags_link,
         esc(&ctx.project.key),
         esc(&ctx.repo.name),
         i18n::t(lang, "repo.pulls"),
@@ -2515,8 +2568,12 @@ fn empty_repo_page(ctx: &RepoCtx, csrf: &str, tabs: &str) -> Response {
 }
 
 pub async fn repo_home(state: AppState, req: Request) -> Response {
+    // The repository home is the tree at the root; it honours
+    // `?ref=` like the tree page (before this, a
+    // tag name in `?ref=` was silently ignored here and the
+    // default branch was shown instead).
     let q = BrowseQuery {
-        reference: None,
+        reference: req.query_get("ref").map(|s| s.to_string()),
         path: None,
     };
     tree_inner(&state, &req, &q)
@@ -3402,6 +3459,20 @@ pub async fn settings_page(state: AppState, req: Request) -> Response {
         db::notification_prefs(&conn, user.id).unwrap_or_default()
     };
     let mail_checked = if prefs.mail_enabled { " checked" } else { "" };
+    // Display time zone: the user's own setting
+    // (empty = the site default shown in the note).
+    let tz_spec = {
+        let conn = state.db.lock().unwrap();
+        db::user_timezone(&conn, user.id).ok().flatten().unwrap_or_default()
+    };
+    let tz_site_label = if state.config.site_timezone.spec.is_empty() {
+        state.config.site_timezone.label.clone()
+    } else {
+        format!(
+            "{} ({})",
+            state.config.site_timezone.spec, state.config.site_timezone.label
+        )
+    };
     let crumbs = root_crumbs(
         lang,
         vec![(i18n::t(lang, "settings.title"), "/settings".to_string())],
@@ -3413,6 +3484,16 @@ pub async fn settings_page(state: AppState, req: Request) -> Response {
          <option value=\"ja\"{}>{}</option>\
          <option value=\"en\"{}>English</option>\
          </select></label> <button type=\"submit\">{}</button></p></form>\
+         <form method=\"post\" action=\"/settings/timezone\">{}\
+         <p><label>{} <input id=\"field-timezone\" name=\"timezone\" value=\"{}\" size=\"20\" list=\"tz-suggestions\" placeholder=\"Asia/Tokyo\">\
+         <datalist id=\"tz-suggestions\">\
+         <option value=\"Asia/Tokyo\"></option><option value=\"+09:00\"></option>\
+         <option value=\"UTC\"></option><option value=\"Asia/Seoul\"></option>\
+         <option value=\"Asia/Shanghai\"></option><option value=\"Europe/London\"></option>\
+         <option value=\"Europe/Paris\"></option><option value=\"America/New_York\"></option>\
+         <option value=\"America/Los_Angeles\"></option></datalist></label> \
+         <button type=\"submit\">{}</button></p>\
+         <p><small>{}</small></p></form>\
          <h2>{}</h2>\
          <form method=\"post\" action=\"/settings/password\" class=\"vform\">{}\
          <p><label>{}<br><input type=\"password\" name=\"current_password\" required></label></p>\
@@ -3437,6 +3518,15 @@ pub async fn settings_page(state: AppState, req: Request) -> Response {
         i18n::t(lang, "settings.language.ja"),
         en_sel,
         i18n::t(lang, "settings.save"),
+        csrf_field(&csrf),
+        i18n::t(lang, "settings.timezone"),
+        esc(&tz_spec),
+        i18n::t(lang, "settings.save"),
+        i18n::tf(
+            lang,
+            "settings.timezone.note",
+            &[("site", &tz_site_label)]
+        ),
         i18n::t(lang, "settings.password.title"),
         csrf_field(&csrf),
         i18n::t(lang, "settings.password.current"),
@@ -3485,6 +3575,48 @@ pub async fn set_language_submit(state: AppState, req: Request) -> Response {
     {
         let conn = state.db.lock().unwrap();
         let _ = db::set_user_locale(&conn, user.id, &locale);
+    }
+    redirect("/settings")
+}
+
+pub async fn set_timezone_submit(state: AppState, req: Request) -> Response {
+    let user = match require_user(&state, &req.headers) {
+        Ok(u) => u,
+        Err(r) => return r,
+    };
+    let form = req.form();
+    if !futsunushi::csrf_valid(&req.headers, &field(&form, "csrf_token")) {
+        return forbidden();
+    }
+    let raw = field(&form, "timezone");
+    let spec = raw.trim();
+    // An empty value clears the override (back to the site
+    // default). A non-empty value must parse as a zone name or a
+    // fixed offset; anything else is shown as an error on the
+    // settings page instead of being stored.
+    if !spec.is_empty() && crate::tz::parse(spec).is_none() {
+        let lang = &user.locale;
+        let csrf = futsunushi::csrf_token(&req.headers);
+        let errors = vec![FormError::field(
+            "timezone",
+            i18n::t(lang, "settings.timezone.error"),
+        )];
+        let body = format!(
+            "{}<h1>{}</h1>{}<p><a href=\"/settings\">{}</a></p>",
+            root_crumbs(
+                lang,
+                vec![(i18n::t(lang, "settings.title"), "/settings".to_string())],
+            ),
+            i18n::t(lang, "settings.title"),
+            error_summary(lang, &errors),
+            i18n::t(lang, "settings.title")
+        );
+        let title = i18n::t(lang, "settings.title");
+        return page(&title, Some(&user), &csrf, &body);
+    }
+    {
+        let conn = state.db.lock().unwrap();
+        let _ = db::set_user_timezone(&conn, user.id, if spec.is_empty() { None } else { Some(spec) });
     }
     redirect("/settings")
 }
@@ -3562,6 +3694,112 @@ pub async fn change_password(state: AppState, req: Request) -> Response {
         let _ = db::delete_user_sessions_except(&conn, user.id, &keep_hash);
     }
     redirect("/settings")
+}
+
+// ---------- forced password change ----------
+//
+// Accounts flagged in user_password_flags (created while the
+// site setting `force_password_change` was on) land here at web
+// login and cannot reach other web pages until they set a new
+// password — the gate middleware in main.rs redirects them. Only
+// the web surface is gated: API tokens, git Basic auth and SSH
+// keep working with the initial password, so a migrated service
+// or AI account is never locked out of its programmatic access.
+
+fn password_required_form(user: &User, csrf: &str, error: Option<&str>) -> Response {
+    let lang = &user.locale;
+    let err = match error {
+        Some(msg) => format!(
+            "{}",
+            error_summary(lang, &[FormError::global(msg.to_string())])
+        ),
+        None => String::new(),
+    };
+    let body = format!(
+        "<div class=\"auth-card\"><h1>{}</h1><p>{}</p>{}\
+         <form method=\"post\" action=\"/settings/password-required\" class=\"vform\">{}\
+         <p><label>{}<br><input type=\"password\" name=\"current_password\" required></label></p>\
+         <p><label>{}<br><input type=\"password\" name=\"new_password\" required></label></p>\
+         <p><label>{}<br><input type=\"password\" name=\"confirm_password\" required></label></p>\
+         <p><button type=\"submit\" class=\"btn-primary\">{}</button></p></form></div>",
+        i18n::t(lang, "password_required.title"),
+        i18n::t(lang, "password_required.note"),
+        err,
+        csrf_field(csrf),
+        i18n::t(lang, "settings.password.current"),
+        i18n::t(lang, "settings.password.new"),
+        i18n::t(lang, "settings.password.confirm"),
+        i18n::t(lang, "settings.password.submit")
+    );
+    let title = i18n::t(lang, "password_required.title");
+    page(&title, Some(user), csrf, &body)
+}
+
+pub async fn password_required_page(state: AppState, req: Request) -> Response {
+    let user = match require_user(&state, &req.headers) {
+        Ok(u) => u,
+        Err(r) => return r,
+    };
+    let required = {
+        let conn = state.db.lock().unwrap();
+        db::password_change_required(&conn, user.id).unwrap_or(false)
+    };
+    if !required {
+        return redirect("/settings");
+    }
+    let csrf = futsunushi::csrf_token(&req.headers);
+    password_required_form(&user, &csrf, None)
+}
+
+pub async fn password_required_submit(state: AppState, req: Request) -> Response {
+    let user = match require_user(&state, &req.headers) {
+        Ok(u) => u,
+        Err(r) => return r,
+    };
+    let form = req.form();
+    if !futsunushi::csrf_valid(&req.headers, &field(&form, "csrf_token")) {
+        return forbidden();
+    }
+    let csrf = futsunushi::csrf_token(&req.headers);
+    let lang = user.locale.clone();
+    let err = |key: &str| {
+        let msg = i18n::t(&lang, key);
+        password_required_form(&user, &csrf, Some(&msg))
+    };
+    let current = field(&form, "current_password");
+    let new_pw = field(&form, "new_password");
+    let confirm = field(&form, "confirm_password");
+    let stored_hash = {
+        let conn = state.db.lock().unwrap();
+        db::user_by_id(&conn, user.id)
+            .ok()
+            .flatten()
+            .map(|u| u.password_hash)
+            .unwrap_or_default()
+    };
+    if !futsunushi::verify_password(&current, &stored_hash) {
+        return err("settings.password.error.current");
+    }
+    if new_pw.chars().count() < 8 {
+        return err("settings.password.error.short");
+    }
+    if new_pw != confirm {
+        return err("settings.password.error.mismatch");
+    }
+    let hash = match futsunushi::hash_password(&new_pw) {
+        Ok(h) => h,
+        Err(_) => return Response::text(500, "hash failed"),
+    };
+    let keep_hash = futsunushi::cookie_value(&req.headers, futsunushi::SESSION_COOKIE)
+        .map(|raw| futsunushi::sha256_hex(&raw))
+        .unwrap_or_default();
+    {
+        let conn = state.db.lock().unwrap();
+        let _ = db::set_user_password(&conn, user.id, &hash);
+        let _ = db::set_password_change_required(&conn, user.id, false);
+        let _ = db::delete_user_sessions_except(&conn, user.id, &keep_hash);
+    }
+    redirect("/")
 }
 
 // ---------- SSH keys ----------
@@ -3783,28 +4021,28 @@ mod tests {
 
     #[test]
     fn mentions_in_plain_text() {
-        assert!(text_mentions_login("hello @erin please", "erin"));
-        assert!(text_mentions_login("@erin", "erin"));
-        assert!(!text_mentions_login("mail me at erin@example.com", "erin"));
-        assert!(!text_mentions_login("hello @erin2", "erin"));
-        assert!(!text_mentions_login("no mention here", "erin"));
+        assert!(text_mentions_login("hello @mei please", "mei"));
+        assert!(text_mentions_login("@mei", "mei"));
+        assert!(!text_mentions_login("mail me at mei@example.com", "mei"));
+        assert!(!text_mentions_login("hello @mei2", "mei"));
+        assert!(!text_mentions_login("no mention here", "mei"));
     }
 
     #[test]
     fn mentions_in_code_do_not_count() {
         // Inline code.
-        assert!(!text_mentions_login("run `@erin` now", "erin"));
-        assert!(!text_mentions_login("`` @erin ``", "erin"));
+        assert!(!text_mentions_login("run `@mei` now", "mei"));
+        assert!(!text_mentions_login("`` @mei ``", "mei"));
         // Fenced block.
-        assert!(!text_mentions_login("before\n```\n@erin\n```\nafter", "erin"));
+        assert!(!text_mentions_login("before\n```\n@mei\n```\nafter", "mei"));
         // Indented block (4 spaces and tab).
-        assert!(!text_mentions_login("text\n\n    @erin\n", "erin"));
-        assert!(!text_mentions_login("text\n\n\t@erin\n", "erin"));
+        assert!(!text_mentions_login("text\n\n    @mei\n", "mei"));
+        assert!(!text_mentions_login("text\n\n\t@mei\n", "mei"));
         // A mention outside the code still counts.
-        assert!(text_mentions_login("`code` and @erin", "erin"));
-        assert!(text_mentions_login("```\ncode\n```\n@erin", "erin"));
+        assert!(text_mentions_login("`code` and @mei", "mei"));
+        assert!(text_mentions_login("```\ncode\n```\n@mei", "mei"));
         // An unclosed backtick is literal text, so the mention counts.
-        assert!(text_mentions_login("a ` b @erin", "erin"));
+        assert!(text_mentions_login("a ` b @mei", "mei"));
     }
 
     #[test]

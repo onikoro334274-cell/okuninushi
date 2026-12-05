@@ -474,6 +474,11 @@ pub struct CiJobDef {
     /// Their own exit codes never change the job result.
     pub after_script: Vec<String>,
     pub artifacts: Option<CiArtifactsDef>,
+    /// Names of other jobs in the same pipeline whose artifacts
+    /// this job downloads into its workspace after checkout and
+    /// before its script runs. Empty = no downloads (the earlier
+    /// behaviour: every job is an independent checkout).
+    pub downloads: Vec<String>,
     pub timeout_minutes: Option<i64>,
     pub allow_failure: bool,
     pub branches: Option<Vec<String>>,
@@ -799,6 +804,7 @@ pub fn parse_config(text: &str) -> Result<CiConfig, CiConfigError> {
         "script",
         "after_script",
         "artifacts",
+        "downloads",
         "timeout",
         "allow_failure",
         "branches",
@@ -853,6 +859,33 @@ pub fn parse_config(text: &str) -> Result<CiConfig, CiConfigError> {
             Some(n) => Some(parse_artifacts(n, name)?),
             None => None,
         };
+        // downloads: names of sibling jobs whose artifacts this job
+        // receives. The names are resolved against the full job set
+        // after every job has been parsed (below).
+        let mut downloads: Vec<String> = Vec::new();
+        if let Some(n) = map_get(fields, "downloads") {
+            for (d, l) in scalar_list(n, "downloads")? {
+                if d.is_empty() {
+                    return Err(CiConfigError::new(
+                        l,
+                        format!("job '{name}': downloads entries must not be empty"),
+                    ));
+                }
+                if downloads.contains(&d) {
+                    return Err(CiConfigError::new(
+                        l,
+                        format!("job '{name}': duplicate downloads entry '{d}'"),
+                    ));
+                }
+                downloads.push(d);
+            }
+            if downloads.len() > 10 {
+                return Err(CiConfigError::new(
+                    n.line(),
+                    format!("job '{name}': downloads must have at most 10 entries"),
+                ));
+            }
+        }
         let timeout = match map_get(fields, "timeout") {
             Some(n) => Some(timeout_value(n, "timeout")?),
             None => None,
@@ -891,6 +924,7 @@ pub fn parse_config(text: &str) -> Result<CiConfig, CiConfigError> {
             script,
             after_script,
             artifacts,
+            downloads,
             timeout_minutes: timeout,
             allow_failure,
             branches,
@@ -898,6 +932,27 @@ pub fn parse_config(text: &str) -> Result<CiConfig, CiConfigError> {
             env,
             stage_index: 0,
         });
+    }
+
+    // downloads references resolve against the full job set: an
+    // entry must name another job of this pipeline (a job cannot
+    // download its own artifacts). Whether the named job actually
+    // produced artifacts is a runtime question (see ci-guide.md).
+    for j in &jobs {
+        for d in &j.downloads {
+            if *d == j.name {
+                return Err(CiConfigError::new(
+                    jobs_node.line(),
+                    format!("job '{}': downloads cannot name the job itself", j.name),
+                ));
+            }
+            if !jobs.iter().any(|o| o.name == *d) {
+                return Err(CiConfigError::new(
+                    jobs_node.line(),
+                    format!("job '{}': downloads names unknown job '{d}'", j.name),
+                ));
+            }
+        }
     }
 
     // Effective stage order: the declared list, or first-appearance
@@ -1220,6 +1275,37 @@ jobs:
         )
         .unwrap_err();
         assert!(err.message.contains("when"), "{}", err.message);
+    }
+
+    #[test]
+    fn downloads_parse_and_validate() {
+        // A job names the sibling jobs
+        // whose artifacts it receives.
+        let cfg = parse_config(
+            "version: 1\njobs:\n  build:\n    script:\n      - make\n  test:\n    script:\n      - make test\n    downloads: [build]\n  lint:\n    script:\n      - make lint\n    downloads: build\n",
+        )
+        .expect("downloads config parses");
+        assert_eq!(cfg.jobs[0].downloads, Vec::<String>::new());
+        assert_eq!(cfg.jobs[1].downloads, vec!["build".to_string()]);
+        assert_eq!(cfg.jobs[2].downloads, vec!["build".to_string()]);
+        // Unknown job names are a config error.
+        let err = parse_config(
+            "version: 1\njobs:\n  a:\n    script:\n      - x\n    downloads: [ghost]\n",
+        )
+        .unwrap_err();
+        assert!(err.message.contains("unknown job"), "{}", err.message);
+        // A job cannot download its own artifacts.
+        let err = parse_config(
+            "version: 1\njobs:\n  a:\n    script:\n      - x\n    downloads: [a]\n",
+        )
+        .unwrap_err();
+        assert!(err.message.contains("itself"), "{}", err.message);
+        // Duplicates are rejected.
+        let err = parse_config(
+            "version: 1\njobs:\n  a:\n    script:\n      - x\n  b:\n    script:\n      - y\n    downloads: [a, a]\n",
+        )
+        .unwrap_err();
+        assert!(err.message.contains("duplicate"), "{}", err.message);
     }
 
     #[test]

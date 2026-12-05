@@ -73,7 +73,9 @@ fn fmt_date(days: i64) -> String {
 }
 
 fn today_days() -> i64 {
-    db::now_unix().div_euclid(86_400)
+    // Today in the current display time zone,
+    // as a day number in the same scale as parse_date.
+    crate::tz::today_day_number()
 }
 
 // ---------- styles ----------

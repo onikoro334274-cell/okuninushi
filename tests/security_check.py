@@ -20,6 +20,9 @@ docs/security.md:
   - plugin event JSON contains no credentials
   - uploaded .html attachments are not served as HTML
   - session cookie flags and security headers are present
+  - authenticated HTML carries Cache-Control: no-store, and after
+    logout the old session cookie no longer opens any page (the
+    back-button / bfcache regression)
   - the kanban drag-and-drop script is served as an external file
     (the CSP has no inline-script allowance, so an inlined script
     would be blocked by real browsers)
@@ -704,7 +707,43 @@ def main() -> int:
         check("R-6: API issue creation without status_id still works",
               status == 201, f"status={status}")
 
-        # === 17. login rate limit (LAST: poisons the shared IP) =========
+        # === 17. Cache-Control after logout ==================
+        # Authenticated HTML must carry `Cache-Control: no-store`:
+        # without it the browser's back/forward cache restores the
+        # signed-in page after logout even though the session is
+        # gone server-side. The header is applied centrally (the
+        # framework's security-headers middleware, keyed on the
+        # HTML content type), so it also covers anonymous HTML
+        # such as the login page; static assets stay cacheable.
+        cache_user = login("view", USER_PW)
+        status, hdrs, _ = cache_user.get("/")
+        check("authenticated page carries Cache-Control: no-store",
+              status == 200 and hdrs.get("cache-control") == "no-store",
+              f"status={status} cache-control={hdrs.get('cache-control')}")
+        status, hdrs, _ = cache_user.get("/test/issues")
+        check("project page carries Cache-Control: no-store",
+              status == 200 and hdrs.get("cache-control") == "no-store",
+              f"status={status} cache-control={hdrs.get('cache-control')}")
+        status, hdrs, _ = anon.get("/login")
+        check("login page (anonymous HTML) also carries no-store",
+              status == 200 and hdrs.get("cache-control") == "no-store",
+              f"status={status} cache-control={hdrs.get('cache-control')}")
+        status, hdrs, _ = anon.get("/assets/app.css")
+        check("static assets do NOT get no-store (they stay cacheable)",
+              status == 200 and hdrs.get("cache-control") != "no-store",
+              f"status={status} cache-control={hdrs.get('cache-control')}")
+        old_session = cache_user.cookies.get("okuninushi_session", "")
+        check("setup: session cookie captured before logout", bool(old_session))
+        status, _, _ = cache_user.post("/logout", cache_user.form())
+        check("logout is accepted", status == 303, f"status={status}")
+        stale = Client(port)
+        stale.cookies["okuninushi_session"] = old_session
+        status, hdrs, _ = stale.get("/")
+        check("after logout the old session redirects to login (no restored page)",
+              status == 303 and "/login" in hdrs.get("location", ""),
+              f"status={status} location={hdrs.get('location')}")
+
+        # === 18. login rate limit (LAST: poisons the shared IP) =========
         c3 = Client(port)
         c3.get("/login")
         last_status = None

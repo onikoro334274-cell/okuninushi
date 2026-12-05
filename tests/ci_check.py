@@ -819,7 +819,7 @@ def main() -> int:
             lambda p: p["sha"] == sha_tag and p["event"] == "push")
         check("tag: the config push still creates a push pipeline",
               p_push is not None)
-        # Pending overview (#30), checked while this push pipeline is
+        # Pending overview, checked while this push pipeline is
         # still waiting: runner token and admin token may read it, a
         # plain member token may not.
         code, pend = api_json(port, "GET", "/api/v1/ci/pending",
@@ -931,6 +931,112 @@ def main() -> int:
                       download("diag.txt") == "diag\n")
                 check("artifacts: after_script ran after a FAILED job",
                       download("post.txt") == "postmortem\n")
+        if runner_proc is not None:
+            runner_proc.terminate()
+            try:
+                runner_proc.wait(timeout=10)
+            except subprocess.TimeoutExpired:
+                runner_proc.kill()
+            runner_proc = None
+
+        # --- artifact downloads to downstream jobs --------
+        # `verify` names only `build` in downloads: it must find
+        # build's dist/app.bin in its workspace (a), must NOT see
+        # the un-named `other` job's artifact (b), and a job naming
+        # a producer that uploaded nothing must fail before its
+        # script runs (c).
+        dl_cfg = (
+            "version: 1\n"
+            "stages: [build, test]\n"
+            "jobs:\n"
+            "  build:\n"
+            "    stage: build\n"
+            "    script:\n"
+            "      - mkdir -p dist\n"
+            "      - echo built-binary > dist/app.bin\n"
+            "    artifacts:\n"
+            "      paths: [dist/app.bin]\n"
+            "  other:\n"
+            "    stage: build\n"
+            "    script:\n"
+            "      - echo other-data > other.txt\n"
+            "    artifacts:\n"
+            "      paths: [other.txt]\n"
+            "  verify:\n"
+            "    stage: test\n"
+            "    downloads: [build]\n"
+            "    script:\n"
+            "      - grep -q built-binary dist/app.bin\n"
+            "      - test ! -e other.txt\n"
+        )
+        sha_dl = commit_push("downloads config", {".okuninushi-ci.yml": dl_cfg})
+        runner_proc = subprocess.Popen(
+            [sys.executable, RUNNER, cfg_path],
+            stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
+        )
+        p_dl = wait_pipeline(
+            lambda p: p["sha"] == sha_dl and p["status"] == "success",
+            timeout=90)
+        check("downloads (a)+(b): downstream job reads the named job's "
+              "artifact and only that one",
+              p_dl is not None,
+              str([(p["sha"][:8], p["status"]) for p in list_pipelines()]))
+
+        def all_logs() -> str:
+            out = []
+            logs_dir = os.path.join(data_dir, "ci", "logs")
+            for dirpath, _dirs, files in os.walk(logs_dir):
+                for f in files:
+                    with open(os.path.join(dirpath, f),
+                              errors="replace") as fh:
+                        out.append(fh.read())
+            return "\n".join(out)
+
+        logs = all_logs()
+        check("downloads (a): the runner log records the download",
+              "artifact downloaded from job 'build': dist/app.bin" in logs)
+        check("downloads (b): the un-named job's artifact is not downloaded",
+              "artifact downloaded from job 'other'" not in logs)
+        if runner_proc is not None:
+            runner_proc.terminate()
+            try:
+                runner_proc.wait(timeout=10)
+            except subprocess.TimeoutExpired:
+                runner_proc.kill()
+            runner_proc = None
+
+        miss_cfg = (
+            "version: 1\n"
+            "stages: [build, test]\n"
+            "jobs:\n"
+            "  empty:\n"
+            "    stage: build\n"
+            "    script:\n"
+            "      - echo nothing-to-upload\n"
+            "  needy:\n"
+            "    stage: test\n"
+            "    downloads: [empty]\n"
+            "    script:\n"
+            "      - echo should-not-run\n"
+        )
+        sha_miss = commit_push("missing downloads config",
+                               {".okuninushi-ci.yml": miss_cfg})
+        runner_proc = subprocess.Popen(
+            [sys.executable, RUNNER, cfg_path],
+            stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
+        )
+        p_miss = wait_pipeline(
+            lambda p: p["sha"] == sha_miss and p["status"] == "failed",
+            timeout=90)
+        check("downloads (c): naming a job with no artifacts fails "
+              "the downstream job",
+              p_miss is not None,
+              str([(p["sha"][:8], p["status"]) for p in list_pipelines()]))
+        logs = all_logs()
+        check("downloads (c): the failure reason is in the job log",
+              "no artifacts available from job 'empty'" in logs)
+        check("downloads (c): the downstream script never ran",
+              "should-not-run" not in logs)
         if runner_proc is not None:
             runner_proc.terminate()
             try:

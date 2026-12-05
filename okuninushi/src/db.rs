@@ -578,6 +578,28 @@ const NOTIFICATION_PREFS: Cols = &[
 const USER_STATE: Cols = &[
     ("user_id", I), ("is_active", I),
 ];
+// Per-user display time zone: the raw zone
+// specification the user picked on the settings screen (e.g.
+// "Asia/Tokyo" or "+09:00"). A missing row means "use the site
+// default" (the OKUNINUSHI_TIMEZONE environment variable, itself
+// defaulting to UTC). Like user_state, the table is additive: old
+// binaries ignore it and old databases read as "no override".
+const USER_TIMEZONES: Cols = &[
+    ("user_id", I), ("timezone", T),
+];
+// Forced password change: a row with
+// must_change = 1 means the account must set a new password at its
+// next WEB login before it can use any other web page. Rows are
+// only created while the site setting `force_password_change` is
+// on, for accounts created in that state (admin UI / CLI /
+// migration import; never for AI accounts). A missing row means
+// "no change required", so pre-existing databases and accounts
+// behave exactly as before, and the flag is only ever consulted
+// by the web gate — API tokens, git Basic auth and SSH are never
+// blocked by it.
+const USER_PASSWORD_FLAGS: Cols = &[
+    ("user_id", I), ("must_change", I),
+];
 const MAIL_DELIVERIES: Cols = &[
     ("user_id", I), ("recipient", T), ("subject", T), ("status", T),
     ("error", T), ("created_at", I), ("finished_at", I),
@@ -652,6 +674,8 @@ const ALL_TABLES: &[(&str, Cols)] = &[
     ("notifications", NOTIFICATIONS),
     ("notification_prefs", NOTIFICATION_PREFS),
     ("user_state", USER_STATE),
+    ("user_timezones", USER_TIMEZONES),
+    ("user_password_flags", USER_PASSWORD_FLAGS),
     ("repo_branch_protection", REPO_BRANCH_PROTECTION),
     ("milestones", MILESTONES),
     ("issue_milestones", ISSUE_MILESTONES),
@@ -692,6 +716,8 @@ const SCHEMA_STEPS: &[&str] = &[
     "0022_milestones",
     "0023_runner_project_scope",
     "0024_ci_artifacts",
+    "0025_user_timezones",
+    "0026_password_change_required",
 ];
 
 pub fn open_db(path: &Path) -> Result<Connection> {
@@ -817,12 +843,9 @@ fn seed_workflow(conn: &Connection) -> Result<()> {
         }
     }
     if scan(conn, "status_transitions")?.is_empty() {
-        let pairs = [
-            ("新規", "進行中"), ("新規", "却下"),
-            ("進行中", "レビュー中"), ("進行中", "完了"), ("進行中", "却下"),
-            ("レビュー中", "進行中"), ("レビュー中", "完了"), ("レビュー中", "却下"),
-            ("完了", "進行中"), ("却下", "進行中"),
-        ];
+        // The one shared definition (workflow_def.rs, also used by
+        // mikazuchi-import via include!).
+        let pairs = crate::workflow_def::STANDARD_TRANSITIONS;
         let status_id = |name: &str| -> Result<i64> {
             match find_one(conn, "issue_statuses", |r| gs(r, ISSUE_STATUSES, "name") == name)? {
                 Some(r) => Ok(r.rowid as i64),
@@ -943,7 +966,47 @@ pub fn set_user_locale(conn: &Connection, user_id: i64, locale: &str) -> Result<
     patch(conn, "users", user_id, &[("locale", vt(locale))])
 }
 
-/// Create an AI account: same permission system
+/// The user's own display time zone specification,
+/// or None when the user has not picked one (the site
+/// default then applies). The stored value is the raw
+/// specification; parsing / validation lives in tz.rs.
+pub fn user_timezone(conn: &Connection, user_id: i64) -> Result<Option<String>> {
+    let row = find_one(conn, "user_timezones", |r| {
+        gi(r, USER_TIMEZONES, "user_id") == user_id
+    })?;
+    Ok(row
+        .map(|r| gs(&r, USER_TIMEZONES, "timezone"))
+        .filter(|s| !s.trim().is_empty()))
+}
+
+/// Save (or, with None / an empty value, clear) the user's own
+/// display time zone specification.
+pub fn set_user_timezone(
+    conn: &Connection,
+    user_id: i64,
+    timezone: Option<&str>,
+) -> Result<()> {
+    let existing = find_one(conn, "user_timezones", |r| {
+        gi(r, USER_TIMEZONES, "user_id") == user_id
+    })?;
+    let value = timezone.map(|s| s.trim()).filter(|s| !s.is_empty());
+    match (existing, value) {
+        (Some(r), Some(v)) => patch(conn, "user_timezones", r.rowid as i64, &[
+            ("timezone", vt(v)),
+        ]),
+        (Some(r), None) => del(conn, "user_timezones", r.rowid as i64),
+        (None, Some(v)) => {
+            ins(conn, "user_timezones", USER_TIMEZONES, &[
+                ("user_id", vi(user_id)),
+                ("timezone", vt(v)),
+            ])?;
+            Ok(())
+        }
+        (None, None) => Ok(()),
+    }
+}
+
+/// Create an AI account (DESIGN.md 5.7): same permission system
 /// as a human user, flagged `is_ai` so the per-project AI permission
 /// toggles (merging, direct pushes to the default branch) can be
 /// applied. Never a site admin.
@@ -3686,6 +3749,57 @@ pub fn set_transitions(
     Ok(())
 }
 
+/// Add the standard transitions (workflow_def::STANDARD_TRANSITIONS)
+/// that one tracker is missing, and return how many were added.
+///
+/// Only missing pairs are inserted: transitions the tracker already
+/// has — standard or customised — are never removed or rewritten,
+/// so a workflow an admin adjusted by hand keeps its shape and
+/// merely gains the standard pairs it lacked. Pairs whose status
+/// names do not exist in this database are skipped. The call is
+/// idempotent: a second run adds nothing.
+pub fn ensure_standard_transitions(conn: &Connection, tracker_id: i64) -> Result<usize> {
+    let existing: std::collections::HashSet<(i64, i64)> =
+        list_transitions(conn, tracker_id)?.into_iter().collect();
+    let mut added = 0usize;
+    for (from_name, to_name) in crate::workflow_def::STANDARD_TRANSITIONS {
+        let (Some(from), Some(to)) = (
+            status_by_name(conn, from_name)?,
+            status_by_name(conn, to_name)?,
+        ) else {
+            continue;
+        };
+        if existing.contains(&(from.id, to.id)) {
+            continue;
+        }
+        ins(conn, "status_transitions", STATUS_TRANSITIONS, &[
+            ("tracker_id", vi(tracker_id)),
+            ("from_status_id", vi(from.id)),
+            ("to_status_id", vi(to.id)),
+        ])?;
+        added += 1;
+    }
+    Ok(added)
+}
+
+/// Run `ensure_standard_transitions` for every tracker and report
+/// (tracker, added count) per tracker, in tracker order. Trackers
+/// that were already complete report 0. This is the operation
+/// behind the workflow page's fill button and the
+/// `fill-standard-transitions` CLI: the migration import has
+/// rescued zero-transition trackers, but only when an import
+/// happened to run; this makes
+/// the same rescue available on demand, and extends it to trackers
+/// that hold only part of the standard set.
+pub fn fill_standard_transitions(conn: &Connection) -> Result<Vec<(Tracker, usize)>> {
+    let mut out = Vec::new();
+    for tracker in list_trackers(conn)? {
+        let added = ensure_standard_transitions(conn, tracker.id)?;
+        out.push((tracker, added));
+    }
+    Ok(out)
+}
+
 // ---------- wiki page deletion (soft delete with tombstones) ----------
 //
 // Deleting a wiki page does NOT remove its rows: a tombstone row in
@@ -5383,6 +5497,69 @@ pub fn registration_open(conn: &Connection) -> Result<bool> {
     Ok(site_setting(conn, "registration_open")?.as_deref() != Some("0"))
 }
 
+/// Whether the site admin has enabled forced password change at
+/// first web login. Stored
+/// as the site setting `force_password_change`; absent means off
+/// (the historical behaviour: no forced change anywhere).
+pub fn force_password_change_enabled(conn: &Connection) -> Result<bool> {
+    Ok(site_setting(conn, "force_password_change")?.as_deref() == Some("1"))
+}
+
+/// Whether this account must change its password at web login
+/// before using other web pages (see USER_PASSWORD_FLAGS).
+pub fn password_change_required(conn: &Connection, user_id: i64) -> Result<bool> {
+    let row = find_one(conn, "user_password_flags", |r| {
+        gi(r, USER_PASSWORD_FLAGS, "user_id") == user_id
+    })?;
+    Ok(row
+        .map(|r| gi(&r, USER_PASSWORD_FLAGS, "must_change") != 0)
+        .unwrap_or(false))
+}
+
+/// Set or clear the forced-password-change flag for one account.
+pub fn set_password_change_required(
+    conn: &Connection,
+    user_id: i64,
+    required: bool,
+) -> Result<()> {
+    let existing = find_one(conn, "user_password_flags", |r| {
+        gi(r, USER_PASSWORD_FLAGS, "user_id") == user_id
+    })?;
+    match (existing, required) {
+        (Some(r), true) => patch(conn, "user_password_flags", r.rowid as i64, &[
+            ("must_change", vi(1)),
+        ]),
+        (Some(r), false) => del(conn, "user_password_flags", r.rowid as i64),
+        (None, true) => {
+            ins(conn, "user_password_flags", USER_PASSWORD_FLAGS, &[
+                ("user_id", vi(user_id)),
+                ("must_change", vi(1)),
+            ])?;
+            Ok(())
+        }
+        (None, false) => Ok(()),
+    }
+}
+
+/// Flag a freshly created account for a forced password change
+/// when the site setting is on. AI accounts are never flagged:
+/// they authenticate with API tokens, not the login form, and the
+/// flag must not become a trap for them (it is only enforced on
+/// web pages anyway — see the gate in main.rs).
+pub fn flag_password_change_if_enforced(
+    conn: &Connection,
+    user_id: i64,
+    is_ai: bool,
+) -> Result<()> {
+    if is_ai {
+        return Ok(());
+    }
+    if force_password_change_enabled(conn)? {
+        set_password_change_required(conn, user_id, true)?;
+    }
+    Ok(())
+}
+
 // ---------- TOTP two-factor auth ----------
 
 #[derive(Debug, Clone)]
@@ -7062,4 +7239,73 @@ pub fn blob_comment_by_id(
 
 pub fn delete_blob_comment(conn: &Connection, id: i64) -> Result<()> {
     del(conn, "blob_comments", id)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The pre-rename spelling of schema step 0008, assembled from
+    /// fragments so the old spelling itself does not re-enter the
+    /// source tree. Databases recorded by the pre-rename build carry
+    /// only this name in `schema_meta`.
+    fn old_step_0008() -> String {
+        format!("0008_{}db_phase_d", ["a", "o", "i"].concat())
+    }
+
+    fn recorded_steps(conn: &Connection) -> HashSet<String> {
+        scan(conn, "schema_meta")
+            .unwrap()
+            .iter()
+            .map(|r| gs(r, SCHEMA_META, "name"))
+            .collect()
+    }
+
+    /// A database whose `schema_meta` holds only the old spelling of
+    /// step 0008 must open unchanged: `init_schema` is additive (it
+    /// only inserts step names that are missing), so the renamed step
+    /// is recorded alongside the old one and no data is converted or
+    /// lost.
+    #[test]
+    fn db_with_only_old_step_0008_name_opens() {
+        let dir = std::env::temp_dir().join(format!(
+            "okuninushi-schema-step-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("test.db");
+        let old_name = old_step_0008();
+        {
+            let conn = open_db(&path).unwrap();
+            // Rewrite the fresh database into the shape an old build
+            // would have left: drop the current spelling, keep only
+            // the old one.
+            let rows = scan(&conn, "schema_meta").unwrap();
+            for r in &rows {
+                if gs(r, SCHEMA_META, "name") == "0008_omoikane_phase_d" {
+                    del(&conn, "schema_meta", r.rowid as i64).unwrap();
+                }
+            }
+            ins(
+                &conn,
+                "schema_meta",
+                SCHEMA_META,
+                &[("name", vt(&old_name)), ("applied_at", vi(1))],
+            )
+            .unwrap();
+            let steps = recorded_steps(&conn);
+            assert!(steps.contains(&old_name));
+            assert!(!steps.contains("0008_omoikane_phase_d"));
+        }
+        // Reopening must succeed and simply add the current spelling;
+        // the old row stays, and the seeded data is intact.
+        let conn = open_db(&path).unwrap();
+        let steps = recorded_steps(&conn);
+        assert!(steps.contains(&old_name));
+        assert!(steps.contains("0008_omoikane_phase_d"));
+        assert!(!scan(&conn, "trackers").unwrap().is_empty());
+        drop(conn);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }

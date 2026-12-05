@@ -16,20 +16,13 @@ use crate::AppState;
 
 // ---------- shared helpers ----------
 
-/// "YYYY-MM-DD" for today (UTC), using the same civil-date math as fmt_ts.
-fn today_utc() -> String {
-    let days = db::now_unix().div_euclid(86_400);
-    let z = days + 719_468;
-    let era = z.div_euclid(146_097);
-    let doe = z.rem_euclid(146_097);
-    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
-    let y = yoe + era * 400;
-    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
-    let mp = (5 * doy + 2) / 153;
-    let d = doy - (153 * mp + 2) / 5 + 1;
-    let m = if mp < 10 { mp + 3 } else { mp - 9 };
-    let year = if m <= 2 { y + 1 } else { y };
-    format!("{:04}-{:02}-{:02}", year, m, d)
+/// "YYYY-MM-DD" for today in the current display time zone.
+/// Date-only values in the database (due dates,
+/// `spent_on`) are calendar dates, so comparing them against the
+/// viewer's local today is what keeps early-morning entries and
+/// overdue checks on the viewer's own day.
+fn today_local() -> String {
+    crate::tz::today_string()
 }
 
 fn valid_date(s: &str) -> bool {
@@ -337,7 +330,7 @@ fn list_issues_page_inner(
             .unwrap_or_default()
     };
     let status_of = |id: i64| statuses.iter().find(|s| s.id == id);
-    let today = today_utc();
+    let today = today_local();
     let conn = state.db.lock().unwrap();
     let mut rows = String::new();
     for i in &issues {
@@ -2050,7 +2043,7 @@ fn render_issue_detail(
         // values are restored instead and the errors are summarized
         // above the form and repeated under their fields.
         let t_values = time_values.unwrap_or_else(|| TimeFormValues {
-            spent_on: today_utc(),
+            spent_on: today_local(),
             hours: String::new(),
             activity: "開発".to_string(),
             comment: String::new(),
@@ -2639,6 +2632,7 @@ pub(crate) fn apply_comment_with_quick_actions(
     issue: &Issue,
     user_id: i64,
     body: &str,
+    today: &str,
 ) -> QuickOutcome {
     let members = db::members_with_ids(conn, issue.project_id).unwrap_or_default();
     let statuses = db::list_statuses(conn).unwrap_or_default();
@@ -2786,7 +2780,7 @@ pub(crate) fn apply_comment_with_quick_actions(
             conn,
             issue.id,
             user_id,
-            &today_utc(),
+            today,
             *hours,
             "開発",
             "",
@@ -2882,7 +2876,13 @@ pub async fn add_comment_submit(state: AppState, req: Request) -> Response {
     }
     let outcome = {
         let conn = state.db.lock().unwrap();
-        apply_comment_with_quick_actions(&conn, &issue, ctx.user.id, comment.trim())
+        apply_comment_with_quick_actions(
+            &conn,
+            &issue,
+            ctx.user.id,
+            comment.trim(),
+            &today_local(),
+        )
     };
     emit_quick_events(&ctx, &issue, &outcome);
     // Notifications: mentions in the remaining comment
@@ -2948,7 +2948,7 @@ fn parse_time_fields(
     let mut errors: Vec<FormError> = Vec::new();
     let spent_raw = field(form, "spent_on");
     let spent_on = if spent_raw.trim().is_empty() {
-        today_utc()
+        today_local()
     } else if valid_date(spent_raw.trim()) {
         spent_raw.trim().to_string()
     } else {
@@ -3440,7 +3440,7 @@ fn shift_month(ym: &str, delta: i64) -> String {
 /// Parse and validate a "YYYY-MM" month parameter; falls back to
 /// the current month when missing or malformed.
 fn parse_month(raw: Option<&str>) -> String {
-    let today = today_utc();
+    let today = today_local();
     let current = today.get(0..7).unwrap_or("1970-01").to_string();
     match raw {
         Some(ym)
@@ -3552,7 +3552,7 @@ pub async fn timesheet_page(state: AppState, req: Request) -> Response {
         .split(',')
         .map(|s| s.trim().to_string())
         .collect();
-    let today = today_utc();
+    let today = today_local();
     // Per-day CSS class suffix and holiday name, indexed by day - 1.
     let mut day_class: Vec<String> = Vec::new();
     let mut day_holiday: Vec<Option<String>> = Vec::new();

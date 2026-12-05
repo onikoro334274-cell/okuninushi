@@ -79,6 +79,29 @@ pub fn list_branches(repo: &Path) -> Vec<String> {
     }
 }
 
+/// Tag names in the repository (refs/tags), raw (never C-style
+/// quoted), in git's own refname order. Used by the tag list page
+/// and the ref switcher.
+pub fn list_tags(repo: &Path) -> Vec<String> {
+    let p = repo.to_string_lossy();
+    match run_git_ok(&[
+        "-C",
+        &p,
+        "-c",
+        "core.quotepath=false",
+        "for-each-ref",
+        "--format=%(refname:short)",
+        "refs/tags",
+    ]) {
+        Ok(out) => String::from_utf8_lossy(&out)
+            .lines()
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty())
+            .collect(),
+        Err(_) => Vec::new(),
+    }
+}
+
 #[derive(Debug, Clone)]
 pub struct TreeEntry {
     pub mode: String,
@@ -701,6 +724,7 @@ mod tests {
         git(&dir, &["add", "-A"]);
         git(&dir, &["-c", "commit.gpgsign=false", "commit", "-qm", "initial"]);
         git(&dir, &["branch", "日本語ブランチ"]);
+        git(&dir, &["tag", "v1.0"]);
         dir
     }
 
@@ -754,6 +778,22 @@ mod tests {
             .unwrap_or_else(|| panic!("no Japanese tip in {tips:?}"));
         assert_eq!(jp.1.len(), 40);
         assert!(jp.1.chars().all(|c| c.is_ascii_hexdigit()));
+        let _ = fs::remove_dir_all(&repo);
+    }
+
+    #[test]
+    fn tags_are_listed_and_resolve_as_refs() {
+        let repo = japanese_repo("tags");
+        let tags = list_tags(&repo);
+        assert_eq!(tags, vec!["v1.0".to_string()]);
+        // A tag works anywhere a branch ref does (tree listing
+        // resolves it through resolve_commit like any other ref).
+        let entries = list_tree(&repo, "v1.0", "").unwrap();
+        assert!(entries.iter().any(|e| e.name == "plain.txt"));
+        // ... and an annotated tag resolves to its commit too.
+        git(&repo, &["tag", "-a", "-m", "release two", "v2.0"]);
+        assert!(list_tags(&repo).contains(&"v2.0".to_string()));
+        assert!(resolve_commit(&repo, "v2.0").is_some());
         let _ = fs::remove_dir_all(&repo);
     }
 

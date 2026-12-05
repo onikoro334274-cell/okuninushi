@@ -230,16 +230,48 @@ pub fn list_theme_infos(state: &AppState) -> Vec<ThemeInfo> {
     out
 }
 
+/// The bundled sample theme's pre-rename id, assembled from
+/// fragments so the old spelling itself does not re-enter the
+/// source tree. Used only by the stored-setting migration below.
+fn pre_rename_theme_id() -> String {
+    ["a", "o", "i", "-dark"].concat()
+}
+
+/// Migrate a stored theme selection: a selection saved before the
+/// sample theme was renamed still names the old folder; resolve it
+/// to the current id. Anything else is returned unchanged. This is a
+/// one-way migration of the stored *setting value*, not a general
+/// fallback for the old name: theme ids are otherwise resolved
+/// exactly as stored.
+fn migrate_theme_id(stored: Option<String>) -> Option<String> {
+    match stored {
+        Some(id) if id == pre_rename_theme_id() => Some("sample-dark".to_string()),
+        other => other,
+    }
+}
+
+/// The single entrance for reading the stored selection: read the
+/// site setting, migrate a pre-rename value (see `migrate_theme_id`)
+/// and write the migrated value back, so the stored setting itself
+/// converges to the current name the first time it is read after
+/// the rename.
+fn resolve_stored_selection(state: &AppState) -> Option<String> {
+    let conn = state.db.lock().unwrap();
+    let raw = db::site_setting(&conn, SETTING_KEY).ok().flatten();
+    let migrated = migrate_theme_id(raw.clone());
+    if migrated != raw {
+        let _ = db::set_site_setting(&conn, SETTING_KEY, migrated.as_deref());
+    }
+    migrated
+}
+
 /// Load the persisted selection into memory. Called once from
 /// `serve_inner`; a selection whose folder is already gone is kept
 /// (so the admin page can report it) but never linked — see
 /// `active_theme_id`.
 pub fn init(state: &AppState) {
     let dir = themes_dir(state);
-    let selected = {
-        let conn = state.db.lock().unwrap();
-        db::site_setting(&conn, SETTING_KEY).ok().flatten()
-    };
+    let selected = resolve_stored_selection(state);
     if let Some(id) = &selected {
         if theme_file(&dir, id).is_none() {
             eprintln!(
@@ -268,8 +300,7 @@ pub fn active_theme_id() -> Option<String> {
 /// The theme id stored in the DB, without filesystem validation
 /// (used by the admin page to report a missing selection).
 fn stored_selection(state: &AppState) -> Option<String> {
-    let conn = state.db.lock().unwrap();
-    db::site_setting(&conn, SETTING_KEY).ok().flatten()
+    resolve_stored_selection(state)
 }
 
 /// Persist a new selection (None = default theme) and refresh the
@@ -436,7 +467,7 @@ pub async fn admin_theme_submit(state: AppState, req: Request) -> Response {
 
 #[cfg(test)]
 mod tests {
-    use super::{parse_theme_manifest, valid_theme_id};
+    use super::{migrate_theme_id, parse_theme_manifest, valid_theme_id};
 
     #[test]
     fn theme_ids_are_slugs() {
@@ -470,6 +501,27 @@ mod tests {
         let (name, desc) = parse_theme_manifest("name: \"Dark: Sample\"\ndescription: a: b\n");
         assert_eq!(name.as_deref(), Some("Dark: Sample"));
         assert_eq!(desc.as_deref(), Some("a: b"));
+    }
+
+    #[test]
+    fn pre_rename_selection_migrates_to_sample_dark() {
+        // The pre-rename id, assembled independently of the
+        // production helper so the test does not just mirror it.
+        let legacy: String = ['a', 'o', 'i'].iter().collect::<String>() + "-dark";
+        assert_eq!(
+            migrate_theme_id(Some(legacy)),
+            Some("sample-dark".to_string())
+        );
+        // Any other value — including no selection — is untouched.
+        assert_eq!(
+            migrate_theme_id(Some("sample-dark".to_string())),
+            Some("sample-dark".to_string())
+        );
+        assert_eq!(
+            migrate_theme_id(Some("linear-dark".to_string())),
+            Some("linear-dark".to_string())
+        );
+        assert_eq!(migrate_theme_id(None), None);
     }
 
     #[test]

@@ -7,7 +7,8 @@
 //! behaviour contract.  In short:
 //!
 //!   mikazuchi-import <export-dir> <data-dir> [--mapping FILE]
-//!                 [--force] [--owner LOGIN] [--report FILE]
+//!                 [--force] [--incremental [--sync-updates]
+//!                 [--sync-deletes]] [--owner LOGIN] [--report FILE]
 //!
 //! - Refuses to run while the server holds <data-dir>/okuninushi.lock
 //!   (same rule as `okuninushi backup restore`).
@@ -510,6 +511,7 @@ const TABLES: &[(&str, &[(&str, ColType)])] = &[
     ("plugin_deliveries", &[("project_id", I), ("plugin_id", T), ("event", T), ("ok", I), ("detail", T), ("created_at", I)]),
     ("plugin_audit", &[("project_id", I), ("plugin_id", T), ("action", T), ("user_id", I), ("detail", T), ("created_at", I)]),
     ("site_settings", &[("key", T), ("value", T)]),
+    ("user_password_flags", &[("user_id", I), ("must_change", I)]),
     ("holidays", &[("date", T), ("name", T), ("source", T), ("created_at", I), ("updated_at", I)]),
     ("daily_memos", &[("user_id", I), ("date", T), ("memo", T), ("created_at", I), ("updated_at", I)]),
     ("schema_meta", &[("name", T), ("applied_at", I)]),
@@ -571,6 +573,7 @@ trait Store {
     fn insert(&mut self, table: &str, values: Vec<Value>) -> Result<i64, String>;
     fn scan(&mut self, table: &str) -> Result<Vec<Row>, String>;
     fn update_partial(&mut self, table: &str, rowid: u64, patch: &Patch) -> Result<bool, String>;
+    fn delete(&mut self, table: &str, rowid: u64) -> Result<bool, String>;
 }
 
 impl Store for Db {
@@ -584,6 +587,9 @@ impl Store for Db {
     }
     fn update_partial(&mut self, table: &str, rowid: u64, patch: &Patch) -> Result<bool, String> {
         Db::update_partial(self, table, rowid, patch).map_err(|e| e.to_string())
+    }
+    fn delete(&mut self, table: &str, rowid: u64) -> Result<bool, String> {
+        Db::delete(self, table, rowid).map_err(|e| e.to_string())
     }
 }
 
@@ -599,6 +605,15 @@ impl Store for omoikane::Batch<'_> {
     fn update_partial(&mut self, table: &str, rowid: u64, patch: &Patch) -> Result<bool, String> {
         omoikane::Batch::update_partial(self, table, rowid, patch).map_err(|e| e.to_string())
     }
+    fn delete(&mut self, table: &str, rowid: u64) -> Result<bool, String> {
+        omoikane::Batch::delete(self, table, rowid).map_err(|e| e.to_string())
+    }
+}
+
+fn del<S: Store + ?Sized>(db: &mut S, table: &str, rowid: i64) -> Result<(), String> {
+    db.delete(table, rowid as u64)
+        .map(|_| ())
+        .map_err(|e| format!("delete from {table} {rowid}: {e}"))
 }
 
 fn ins<S: Store + ?Sized>(db: &mut S, table: &str, pairs: &[(&str, Value)]) -> Result<i64, String> {
@@ -944,6 +959,29 @@ impl Users {
                 if let Some(sid) = source_id {
                     self.by_source_id.insert(sid, id);
                 }
+                // Forced password change:
+                // when the target instance has the site setting
+                // `force_password_change` on, a user created here
+                // with a generated initial password is flagged so
+                // its first WEB login must replace it. The flag is
+                // web-only in okuninushi, so API / git access with
+                // the initial password keeps working. Best-effort:
+                // a flags table missing from an old target DB must
+                // not fail the import (okuninushi creates it on
+                // boot; the flag is then simply absent).
+                if let Ok(rows) = db.scan("site_settings") {
+                    let enforced = rows.iter().any(|r| {
+                        cell_text(r, "site_settings", "key") == "force_password_change"
+                            && cell_text(r, "site_settings", "value") == "1"
+                    });
+                    if enforced {
+                        let _ = ins(
+                            db,
+                            "user_password_flags",
+                            &[("user_id", vi(id)), ("must_change", vi(1))],
+                        );
+                    }
+                }
                 self.created.push(CreatedUser {
                     login,
                     password,
@@ -972,18 +1010,12 @@ impl Users {
 /// Every tracker the import creates (or finds without any transitions)
 /// receives this set, so imported issues can always move through the
 /// normal lifecycle; the workflow admin can tighten them afterwards.
-const STANDARD_TRANSITIONS: [(&str, &str); 10] = [
-    ("新規", "進行中"),
-    ("新規", "却下"),
-    ("進行中", "レビュー中"),
-    ("進行中", "完了"),
-    ("進行中", "却下"),
-    ("レビュー中", "進行中"),
-    ("レビュー中", "完了"),
-    ("レビュー中", "却下"),
-    ("完了", "進行中"),
-    ("却下", "進行中"),
-];
+///
+/// The definition itself lives in okuninushi/src/workflow_def.rs —
+/// the ONE shared definition — and is included textually here,
+/// because this tool is a standalone workspace and cannot depend
+/// on the okuninushi crate. Do not copy the pairs into this file.
+include!("../../../okuninushi/src/workflow_def.rs");
 
 struct Workflow {
     trackers: HashMap<String, i64>,
@@ -1687,6 +1719,18 @@ struct Ctx<'a> {
     data_dir: &'a Path,
     owner_override: Option<String>,
     warnings: Vec<String>,
+    /// Sync propagation switches: existing-row updates and
+    /// source-side deletions are propagated only when the
+    /// operator explicitly enabled them for an incremental run.
+    /// Both default to off, which keeps `--incremental` purely
+    /// append-only.
+    sync_updates: bool,
+    sync_deletes: bool,
+    /// The sync baseline a project import just produced, as
+    /// (project key, state). The caller persists it ONLY after the
+    /// project's batch has committed; on rollback it is dropped,
+    /// so the file on disk always matches committed data.
+    sync_pending: Option<(String, SyncState)>,
 }
 
 fn jstr(doc: &J, key: &str) -> Option<String> {
@@ -1712,12 +1756,407 @@ fn jnum(n: i64) -> J {
     J::Num(n as f64)
 }
 
+// ===========================================================================
+// Sync baseline
+//
+// Update/delete propagation needs to tell "the source changed this
+// row" apart from "someone edited this row locally after the
+// import". Timestamps cannot do that (a local edit stamps the row
+// with the local clock, unrelated to the source's clock), so the
+// importer keeps a BASELINE: for every row it imported, the content
+// hash of the row AS IMPORTED, keyed by the row's source identity
+// (issue number, journal identity, wiki title, PR number...).
+//
+// The baseline lives OUTSIDE the database, in
+// <data-dir>/migration-sync/<project-key>.json — an importer-owned
+// sidecar file, so the on-disk database format does not change at
+// all. It is (re)written after a project's import batch commits
+// and discarded when the batch rolls back.
+//
+// A later sync run classifies each pre-existing row by comparing
+// three hashes — baseline (as imported), target (current) and
+// source (current export):
+//   target == baseline, source != baseline -> only the source
+//       moved: the update (or, when the row vanished from the
+//       export, the deletion) is safe to propagate.
+//   target != baseline, source != target   -> the row was edited
+//       locally: NEVER overwritten or deleted; reported as a
+//       conflict and skipped.
+//   target == source                       -> both sides agree
+//       (or both moved identically): adopt as the new baseline.
+//   no baseline (imported before sync baselines) -> adopt when the two
+//       sides already agree; when they differ the row is treated
+//       as a conflict, because there is no way to tell which side
+//       changed. The safe side always wins.
+// ===========================================================================
+
+/// FNV-1a 64-bit over the field list (unit-separator joined, an
+/// explicit marker for absent values). Only ever compared for
+/// equality within this tool, never persisted across formats.
+fn sync_hash(fields: &[Option<String>]) -> String {
+    let mut text = String::new();
+    for (i, f) in fields.iter().enumerate() {
+        if i > 0 {
+            text.push('\u{1f}');
+        }
+        match f {
+            Some(s) => text.push_str(s),
+            None => text.push('\u{0}'),
+        }
+    }
+    let mut h: u64 = 0xcbf2_9ce4_8422_2325;
+    for b in text.as_bytes() {
+        h ^= *b as u64;
+        h = h.wrapping_mul(0x0000_0100_0000_01b3);
+    }
+    format!("{h:016x}")
+}
+
+fn some_str(s: &str) -> Option<String> {
+    Some(s.to_string())
+}
+fn some_i64(n: i64) -> Option<String> {
+    Some(n.to_string())
+}
+fn some_f64_bits(f: f64) -> Option<String> {
+    Some(f.to_bits().to_string())
+}
+
+#[derive(Clone, Default)]
+struct SyncEntry {
+    dest_id: i64,
+    hash: String,
+}
+
+/// (kind, source identity) -> what was imported. Kinds: "issue",
+/// "journal", "time_entry", "wiki", "pull". Journal / time-entry
+/// identities embed their issue's source number (see the import
+/// code), so a whole subtree can be found from the issue's key.
+#[derive(Clone, Default)]
+struct SyncState {
+    entries: HashMap<(String, String), SyncEntry>,
+}
+
+impl SyncState {
+    fn get(&self, kind: &str, key: &str) -> Option<&SyncEntry> {
+        self.entries.get(&(kind.to_string(), key.to_string()))
+    }
+    fn set(&mut self, kind: &str, key: &str, dest_id: i64, hash: String) {
+        self.entries.insert(
+            (kind.to_string(), key.to_string()),
+            SyncEntry { dest_id, hash },
+        );
+    }
+    fn remove(&mut self, kind: &str, key: &str) {
+        self.entries.remove(&(kind.to_string(), key.to_string()));
+    }
+    /// Keys of one kind, sorted (deterministic processing order).
+    fn keys_of(&self, kind: &str) -> Vec<String> {
+        let mut out: Vec<String> = self
+            .entries
+            .keys()
+            .filter(|(k, _)| k == kind)
+            .map(|(_, key)| key.clone())
+            .collect();
+        out.sort();
+        out
+    }
+}
+
+fn sync_state_path(data_dir: &Path, key: &str) -> PathBuf {
+    data_dir.join("migration-sync").join(format!("{key}.json"))
+}
+
+/// Load a project's baseline; a missing or unreadable file simply
+/// means "no baseline" (the conflict rules then take the safe
+/// side). Keys are valid slugs, so the file name cannot escape the
+/// migration-sync directory.
+fn load_sync_state(data_dir: &Path, key: &str) -> SyncState {
+    let mut state = SyncState::default();
+    let Some(doc) = load_json_opt(&sync_state_path(data_dir, key)) else {
+        return state;
+    };
+    if let Some(items) = doc.get("entries").and_then(|v| v.as_arr()) {
+        for item in items {
+            let (Some(kind), Some(k), Some(dest), Some(hash)) = (
+                item.get("kind").and_then(|v| v.as_str()),
+                item.get("key").and_then(|v| v.as_str()),
+                item.get("dest_id").and_then(|v| v.as_i64()),
+                item.get("hash").and_then(|v| v.as_str()),
+            ) else {
+                continue;
+            };
+            state.set(kind, k, dest, hash.to_string());
+        }
+    }
+    state
+}
+
+fn save_sync_state(data_dir: &Path, key: &str, state: &SyncState) -> Result<(), String> {
+    let dir = data_dir.join("migration-sync");
+    std::fs::create_dir_all(&dir).map_err(|e| format!("create {}: {e}", dir.display()))?;
+    let mut keys: Vec<&(String, String)> = state.entries.keys().collect();
+    keys.sort();
+    let items: Vec<J> = keys
+        .iter()
+        .map(|(kind, k)| {
+            let e = &state.entries[&(kind.clone(), k.clone())];
+            report_obj(vec![
+                ("kind", J::Str(kind.clone())),
+                ("key", J::Str(k.clone())),
+                ("dest_id", jnum(e.dest_id)),
+                ("hash", J::Str(e.hash.clone())),
+            ])
+        })
+        .collect();
+    let doc = report_obj(vec![
+        ("format", jnum(1)),
+        ("project", J::Str(key.to_string())),
+        ("entries", J::Arr(items)),
+    ]);
+    let path = sync_state_path(data_dir, key);
+    std::fs::write(&path, doc.to_json() + "\n")
+        .map_err(|e| format!("write {}: {e}", path.display()))
+}
+
+/// One sync conflict for the report: a row the propagation skipped
+/// because the target side no longer matches what was imported.
+fn conflict_obj(kind: &str, key: &str, reason: &str) -> J {
+    report_obj(vec![
+        ("kind", J::Str(kind.to_string())),
+        ("key", J::Str(key.to_string())),
+        ("reason", J::Str(reason.to_string())),
+    ])
+}
+
+const CONFLICT_LOCAL_EDIT: &str =
+    "modified locally after the import; source change not applied";
+const CONFLICT_LOCAL_EDIT_DELETE: &str =
+    "modified locally after the import; source deletion not applied";
+const CONFLICT_NO_BASELINE: &str =
+    "no import baseline recorded for this row; cannot tell which side changed";
+
+/// The mapped content of one issue — everything an update may
+/// rewrite. The parent link is deliberately NOT part of the hash:
+/// it is resolved in the second pass and applied separately (see
+/// the import code), so a parent-only move never masquerades as a
+/// content conflict.
+struct IssueFields {
+    tracker_id: i64,
+    status_id: i64,
+    subject: String,
+    description: String,
+    author_id: i64,
+    assignee_id: Option<i64>,
+    priority: i64,
+    start_date: Option<String>,
+    due_date: Option<String>,
+    estimated_hours: Option<f64>,
+    done_ratio: Option<i64>,
+}
+
+impl IssueFields {
+    fn hash(&self) -> String {
+        sync_hash(&[
+            some_i64(self.tracker_id),
+            some_i64(self.status_id),
+            some_str(&self.subject),
+            some_str(&self.description),
+            some_i64(self.author_id),
+            self.assignee_id.map(|n| n.to_string()),
+            some_i64(self.priority),
+            self.start_date.clone(),
+            self.due_date.clone(),
+            self.estimated_hours.map(|f| f.to_bits().to_string()),
+            self.done_ratio.map(|n| n.to_string()),
+        ])
+    }
+    fn from_row(row: &Row) -> IssueFields {
+        let hours = match cell(row, "issues", "estimated_hours") {
+            Value::Float(f) => Some(f),
+            Value::Int(i) => Some(i as f64),
+            _ => None,
+        };
+        let date = |name: &str| {
+            let s = cell_text(row, "issues", name);
+            if s.is_empty() {
+                None
+            } else {
+                Some(s)
+            }
+        };
+        IssueFields {
+            tracker_id: cell_int(row, "issues", "tracker_id").unwrap_or(0),
+            status_id: cell_int(row, "issues", "status_id").unwrap_or(0),
+            subject: cell_text(row, "issues", "subject"),
+            description: cell_text(row, "issues", "description"),
+            author_id: cell_int(row, "issues", "author_id").unwrap_or(0),
+            assignee_id: cell_int(row, "issues", "assignee_id"),
+            priority: cell_int(row, "issues", "priority").unwrap_or(0),
+            start_date: date("start_date"),
+            due_date: date("due_date"),
+            estimated_hours: hours,
+            done_ratio: cell_int(row, "issues", "done_ratio"),
+        }
+    }
+}
+
+/// Rewrite (or drop) the search_docs row of one imported object,
+/// keeping the full-text index in step with updates and deletions.
+fn update_search_doc(
+    db: &mut (dyn Store + '_),
+    kind: &str,
+    ref_id: i64,
+    title: &str,
+    body: &str,
+) -> Result<(), String> {
+    for row in db.scan("search_docs").map_err(|e| format!("scan search_docs: {e}"))? {
+        if cell_text(&row, "search_docs", "kind") == kind
+            && cell_int(&row, "search_docs", "ref_id") == Some(ref_id)
+        {
+            db.update_partial(
+                "search_docs",
+                row.rowid,
+                &Patch::new().set("title", vt(title)).set("body", vt(body)),
+            )
+            .map_err(|e| format!("patch search doc: {e}"))?;
+        }
+    }
+    Ok(())
+}
+
+fn delete_search_doc(
+    db: &mut (dyn Store + '_),
+    kind: &str,
+    ref_id: i64,
+) -> Result<(), String> {
+    for row in db.scan("search_docs").map_err(|e| format!("scan search_docs: {e}"))? {
+        if cell_text(&row, "search_docs", "kind") == kind
+            && cell_int(&row, "search_docs", "ref_id") == Some(ref_id)
+        {
+            del(db, "search_docs", row.rowid as i64)?;
+        }
+    }
+    Ok(())
+}
+
+fn journal_hash(comment: &str, details: &str) -> String {
+    sync_hash(&[some_str(comment), some_str(details)])
+}
+
+fn time_hash(hours: f64, activity: &str, comment: &str) -> String {
+    sync_hash(&[some_f64_bits(hours), some_str(activity), some_str(comment)])
+}
+
+/// Wiki content hash over the version list, oldest first; each
+/// version contributes (body, author id, comment, created).
+fn wiki_hash(parts: &[(String, i64, String, i64)]) -> String {
+    let mut fields: Vec<Option<String>> = Vec::new();
+    for (body, author, comment, created) in parts {
+        fields.push(some_str(body));
+        fields.push(some_i64(*author));
+        fields.push(some_str(comment));
+        fields.push(some_i64(*created));
+    }
+    sync_hash(&fields)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn pr_hash(
+    source_branch: &str,
+    target_branch: &str,
+    title: &str,
+    body: &str,
+    status: &str,
+    author_id: i64,
+    merged_by: Option<i64>,
+    merged_at: Option<i64>,
+    merge_method: Option<&str>,
+) -> String {
+    sync_hash(&[
+        some_str(source_branch),
+        some_str(target_branch),
+        some_str(title),
+        some_str(body),
+        some_str(status),
+        some_i64(author_id),
+        merged_by.map(|n| n.to_string()),
+        merged_at.map(|n| n.to_string()),
+        merge_method.map(|s| s.to_string()),
+    ])
+}
+
+/// Resolve one source issue to the mapped target field set — the
+/// ONE place where tracker/status/priority/user resolution happens
+/// for an issue, shared by the insert path and the sync
+/// comparison, so a hash taken at insert time always matches the
+/// hash of the same source issue seen again later.
+fn resolve_issue_fields(
+    ctx: &mut Ctx,
+    db: &mut (dyn Store + '_),
+    issue: &J,
+    owner_id: i64,
+) -> Result<IssueFields, String> {
+    let labels: Vec<String> = issue
+        .get("labels")
+        .and_then(|v| v.as_arr())
+        .map(|arr| arr.iter().filter_map(|v| v.as_str().map(|s| s.to_string())).collect())
+        .unwrap_or_default();
+    let tracker_name = match issue.get("tracker").and_then(|v| v.as_str()) {
+        Some(t) => ctx.mapping.tracker(Some(t)),
+        None => ctx
+            .mapping
+            .tracker_from_labels(&labels)
+            .unwrap_or_else(|| ctx.mapping.default_tracker.clone()),
+    };
+    let tracker_id = ctx.wf.tracker_id(db, &tracker_name)?;
+    let (status_name, status_closed) = match issue.get("status") {
+        Some(s) => (
+            s.str_or("name", ""),
+            s.get("closed").and_then(|v| v.as_bool()).unwrap_or(false),
+        ),
+        None => (String::new(), false),
+    };
+    let target_status = ctx.mapping.status(&status_name);
+    let status_id = ctx.wf.status_id(db, &target_status, status_closed)?;
+    let priority = ctx
+        .mapping
+        .priority(issue.get("priority").and_then(|v| v.as_str()), &labels);
+    let author_id = ctx
+        .users
+        .ensure(db, issue.get("author"), None)
+        .unwrap_or(owner_id);
+    let assignee_id = ctx.users.ensure(db, issue.get("assignee"), None);
+    Ok(IssueFields {
+        tracker_id,
+        status_id,
+        subject: issue.str_or("subject", ""),
+        description: issue.str_or("description", ""),
+        author_id,
+        assignee_id,
+        priority,
+        start_date: jdate(issue, "start_date"),
+        due_date: jdate(issue, "due_date"),
+        estimated_hours: issue.get("estimated_hours").and_then(|v| v.as_f64()),
+        done_ratio: issue
+            .get("done_ratio")
+            .and_then(|v| v.as_i64())
+            .map(|r| r.clamp(0, 100)),
+    })
+}
+
 /// How a project is imported. `Fresh` creates a new project;
 /// `Incremental` merges the export into
 /// the project that already exists under the same key, append-only:
 /// new issues / PRs / wiki pages / KB articles are added and new
 /// journals / time entries are appended to existing issues, but no
-/// existing row is ever updated or deleted.
+/// existing row is ever updated or deleted. Two opt-in flags
+/// add propagation on top (`--sync-updates` /
+/// `--sync-deletes`): with those flags, source-side changes and
+/// deletions of existing rows are also applied — but only to
+/// rows that still match the import baseline exactly; locally
+/// edited rows are reported as conflicts and never touched
+/// (see the sync baseline section above).
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum ImportMode {
     Fresh,
@@ -1746,6 +2185,17 @@ fn import_project(db: &mut (dyn Store + '_), ctx: &mut Ctx, pdir: &Path, project
         None
     };
     let incremental = existing.is_some();
+    // Sync baseline for this project: loaded for an
+    // existing project, empty for a fresh one. It is updated in
+    // memory throughout the import and handed to the caller at the
+    // end (ctx.sync_pending), which persists it only after this
+    // project's batch has committed.
+    let mut sync_state = if existing.is_some() {
+        load_sync_state(ctx.data_dir, key)
+    } else {
+        SyncState::default()
+    };
+    let sync_on = existing.is_some() && (ctx.sync_updates || ctx.sync_deletes);
     let project_created = match existing {
         Some((_, _, created)) if created > 0 => created,
         _ => iso_or(jstr(project_doc, "created_at").as_deref(), now),
@@ -1942,10 +2392,31 @@ fn import_project(db: &mut (dyn Store + '_), ctx: &mut Ctx, pdir: &Path, project
             cell_int(r, "issues", "number").map(|n| (n, r.rowid as i64))
         })
         .collect();
+    // The same pre-existing issues with their full rows, for the
+    // Sync content comparison (empty for a fresh project).
+    let preexisting_issue_rows: HashMap<i64, Row> = db
+        .scan("issues")
+        .map_err(|e| format!("scan issues: {e}"))?
+        .iter()
+        .filter(|r| cell_int(r, "issues", "project_id") == Some(project_id))
+        .filter_map(|r| cell_int(r, "issues", "number").map(|n| (n, r.clone())))
+        .collect();
     let mut number_map: HashMap<i64, i64> = preexisting_issues.clone(); // source number -> rowid
     let mut pending_parents: Vec<(i64, i64)> = Vec::new(); // (rowid, source parent number)
+    // Parent-link changes for pre-existing issues (sync):
+    // (rowid, source parent number; 0 clears the link).
+    let mut pending_parent_updates: Vec<(i64, i64)> = Vec::new();
     let (mut n_issues, mut n_journals, mut n_time, mut n_renumbered) = (0i64, 0i64, 0i64, 0i64);
     let (mut n_issues_existing, mut n_journals_appended, mut n_time_appended) = (0i64, 0i64, 0i64);
+    // Sync counters (all zero unless the matching --sync-*
+    // flag enabled propagation for this run).
+    let (mut n_journals_updated, mut n_journals_deleted) = (0i64, 0i64);
+    let (mut n_time_updated, mut n_time_deleted) = (0i64, 0i64);
+    let (mut n_wiki_updated, mut n_wiki_deleted) = (0i64, 0i64);
+    let (mut n_pulls_updated, mut n_pulls_deleted) = (0i64, 0i64);
+    let mut n_issues_deleted = 0i64;
+    let mut updated_issues: HashSet<i64> = HashSet::new();
+    let mut sync_conflicts: Vec<J> = Vec::new();
 
     for issue in &issues {
         let source_number = issue.get("number").and_then(|v| v.as_i64()).unwrap_or(0);
@@ -1964,13 +2435,108 @@ fn import_project(db: &mut (dyn Store + '_), ctx: &mut Ctx, pdir: &Path, project
                 .users
                 .ensure(db, issue.get("author"), None)
                 .unwrap_or(owner_id);
-            // A journal's dedupe identity is exactly what the insert
-            // path writes: (user, created_at, comment, details).
-            let mut seen_journals: HashSet<(i64, i64, String, String)> = db
+
+            // ---- propagate a source-side update of the
+            // issue row itself (only with --sync-updates). The
+            // three-hash rule from the sync baseline section decides:
+            // target still equals the baseline -> apply; target has
+            // diverged -> conflict, never overwrite.
+            let mut issue_conflicted = false;
+            if sync_on && source_number > 0 {
+                let src_fields = resolve_issue_fields(ctx, db, issue, owner_id)?;
+                let src_hash = src_fields.hash();
+                if let Some(dst_row) = preexisting_issue_rows.get(&source_number) {
+                    let dst_hash = IssueFields::from_row(dst_row).hash();
+                    let key_s = source_number.to_string();
+                    match sync_state.get("issue", &key_s).map(|b| b.hash.clone()) {
+                        Some(base) if base == dst_hash => {
+                            if src_hash != base && ctx.sync_updates {
+                                let src_updated = iso_or(
+                                    jstr(issue, "updated_at").as_deref(),
+                                    issue_created,
+                                );
+                                db.update_partial(
+                                    "issues",
+                                    issue_id as u64,
+                                    &Patch::new()
+                                        .set("tracker_id", vi(src_fields.tracker_id))
+                                        .set("status_id", vi(src_fields.status_id))
+                                        .set("subject", vt(&src_fields.subject))
+                                        .set("description", vt(&src_fields.description))
+                                        .set("author_id", vi(src_fields.author_id))
+                                        .set("assignee_id", voi(src_fields.assignee_id))
+                                        .set("priority", vi(src_fields.priority))
+                                        .set("start_date", vot(src_fields.start_date.as_deref()))
+                                        .set("due_date", vot(src_fields.due_date.as_deref()))
+                                        .set("estimated_hours", vof(src_fields.estimated_hours))
+                                        .set("done_ratio", voi(src_fields.done_ratio))
+                                        .set("updated_at", vi(src_updated)),
+                                )
+                                .map_err(|e| format!("sync issue #{source_number}: {e}"))?;
+                                update_search_doc(
+                                    db,
+                                    "issue",
+                                    issue_id,
+                                    &src_fields.subject,
+                                    &src_fields.description,
+                                )?;
+                                sync_state.set("issue", &key_s, issue_id, src_hash.clone());
+                                updated_issues.insert(issue_id);
+                            }
+                        }
+                        Some(_) => {
+                            if src_hash == dst_hash {
+                                // Both sides moved to the same
+                                // content: adopt as the new baseline.
+                                sync_state.set("issue", &key_s, issue_id, src_hash.clone());
+                            } else if ctx.sync_updates {
+                                sync_conflicts.push(conflict_obj(
+                                    "issue",
+                                    &key_s,
+                                    CONFLICT_LOCAL_EDIT,
+                                ));
+                                issue_conflicted = true;
+                            }
+                        }
+                        None => {
+                            if src_hash == dst_hash {
+                                sync_state.set("issue", &key_s, issue_id, src_hash.clone());
+                            } else if ctx.sync_updates {
+                                sync_conflicts.push(conflict_obj(
+                                    "issue",
+                                    &key_s,
+                                    CONFLICT_NO_BASELINE,
+                                ));
+                                issue_conflicted = true;
+                            }
+                        }
+                    }
+                    // A parent-link move is part of the update
+                    // propagation; it is applied in the second pass
+                    // (the parent may be imported later in this run).
+                    if ctx.sync_updates && !issue_conflicted {
+                        let parent = issue
+                            .get("parent_number")
+                            .and_then(|v| v.as_i64())
+                            .unwrap_or(0);
+                        pending_parent_updates.push((issue_id, parent));
+                    }
+                }
+            }
+
+            // The issue's stored journals, indexed three ways: the
+            // full fingerprint set (the dedupe identity),
+            // (user, created_at) -> rowids (the sync identity), and
+            // rowid -> content hash (the sync comparison).
+            let dest_journal_rows: Vec<Row> = db
                 .scan("journals")
                 .map_err(|e| format!("scan journals: {e}"))?
                 .iter()
                 .filter(|r| cell_int(r, "journals", "issue_id") == Some(issue_id))
+                .cloned()
+                .collect();
+            let mut seen_journals: HashSet<(i64, i64, String, String)> = dest_journal_rows
+                .iter()
                 .map(|r| {
                     (
                         cell_int(r, "journals", "user_id").unwrap_or(0),
@@ -1980,6 +2546,24 @@ fn import_project(db: &mut (dyn Store + '_), ctx: &mut Ctx, pdir: &Path, project
                     )
                 })
                 .collect();
+            let mut journal_by_identity: HashMap<(i64, i64), Vec<i64>> = HashMap::new();
+            let mut journal_hash_by_id: HashMap<i64, String> = HashMap::new();
+            for r in &dest_journal_rows {
+                let uid = cell_int(r, "journals", "user_id").unwrap_or(0);
+                let created = cell_int(r, "journals", "created_at").unwrap_or(0);
+                journal_by_identity
+                    .entry((uid, created))
+                    .or_default()
+                    .push(r.rowid as i64);
+                journal_hash_by_id.insert(
+                    r.rowid as i64,
+                    journal_hash(
+                        &cell_text(r, "journals", "comment"),
+                        &cell_text(r, "journals", "details"),
+                    ),
+                );
+            }
+            let mut src_journal_keys: HashSet<String> = HashSet::new();
             if let Some(journals) = issue.get("journals").and_then(|v| v.as_arr()) {
                 for journal in journals {
                     let juid = ctx
@@ -1992,52 +2576,196 @@ fn import_project(db: &mut (dyn Store + '_), ctx: &mut Ctx, pdir: &Path, project
                         journal.get("comment").and_then(|v| v.as_str())
                     };
                     let j_created = iso_or(jstr(journal, "created_at").as_deref(), issue_created);
+                    let details = journal.str_or("details", "");
                     let fingerprint = (
                         juid,
                         j_created,
                         comment.unwrap_or("").to_string(),
-                        journal.str_or("details", ""),
+                        details.clone(),
                     );
-                    if !seen_journals.insert(fingerprint) {
+                    let jkey = format!("{source_number}|{juid}|{j_created}");
+                    src_journal_keys.insert(jkey.clone());
+                    if seen_journals.contains(&fingerprint) {
+                        // Already stored with this exact content:
+                        // adopt the baseline if it is missing (rows
+                        // imported before sync baselines).
+                        if sync_state.get("journal", &jkey).is_none() {
+                            if let Some(rid) = dest_journal_rows
+                                .iter()
+                                .find(|r| {
+                                    cell_int(r, "journals", "user_id").unwrap_or(0) == juid
+                                        && cell_int(r, "journals", "created_at").unwrap_or(0)
+                                            == j_created
+                                        && cell_text(r, "journals", "comment")
+                                            == comment.unwrap_or("")
+                                        && cell_text(r, "journals", "details") == details
+                                })
+                                .map(|r| r.rowid as i64)
+                            {
+                                sync_state.set(
+                                    "journal",
+                                    &jkey,
+                                    rid,
+                                    journal_hash(comment.unwrap_or(""), &details),
+                                );
+                            }
+                        }
                         continue;
                     }
-                    ins(
+                    // Same identity (user, created_at) but different
+                    // content: the source edited this note. With
+                    // --sync-updates, rewrite it in place when the
+                    // stored row still matches the baseline; without
+                    // the flag, the append-only behaviour applies (the
+                    // edited note is appended as a new one).
+                    let identity_match = journal_by_identity
+                        .get(&(juid, j_created))
+                        .and_then(|ids| ids.first().copied());
+                    if let Some(rid) = identity_match {
+                        if sync_on && ctx.sync_updates {
+                            let src_hash = journal_hash(comment.unwrap_or(""), &details);
+                            let dst_hash = journal_hash_by_id
+                                .get(&rid)
+                                .cloned()
+                                .unwrap_or_default();
+                            match sync_state.get("journal", &jkey).map(|b| b.hash.clone()) {
+                                Some(base) if base == dst_hash => {
+                                    db.update_partial(
+                                        "journals",
+                                        rid as u64,
+                                        &Patch::new()
+                                            .set("comment", vot(comment))
+                                            .set("details", vt(&details)),
+                                    )
+                                    .map_err(|e| format!("sync journal {jkey}: {e}"))?;
+                                    sync_state.set("journal", &jkey, rid, src_hash.clone());
+                                    journal_hash_by_id.insert(rid, src_hash);
+                                    seen_journals.insert(fingerprint);
+                                    n_journals_updated += 1;
+                                }
+                                Some(_) => {
+                                    sync_conflicts.push(conflict_obj(
+                                        "journal",
+                                        &jkey,
+                                        CONFLICT_LOCAL_EDIT,
+                                    ));
+                                }
+                                None => {
+                                    sync_conflicts.push(conflict_obj(
+                                        "journal",
+                                        &jkey,
+                                        CONFLICT_NO_BASELINE,
+                                    ));
+                                }
+                            }
+                            continue;
+                        }
+                    }
+                    let jid = ins(
                         db,
                         "journals",
                         &[
                             ("issue_id", vi(issue_id)),
                             ("user_id", vi(juid)),
                             ("comment", vot(comment)),
-                            ("details", vt(&journal.str_or("details", ""))),
+                            ("details", vt(&details)),
                             ("created_at", vi(j_created)),
                         ],
                     )?;
+                    seen_journals.insert(fingerprint);
+                    sync_state.set(
+                        "journal",
+                        &jkey,
+                        jid,
+                        journal_hash(comment.unwrap_or(""), &details),
+                    );
                     n_journals_appended += 1;
                 }
             }
-            // Same for time entries; identity is (user, spent_on,
-            // hours, activity, comment, created_at).
-            let mut seen_time: HashSet<(i64, String, u64, String, String, i64)> = db
+            // ---- propagate source-side journal deletions
+            // (only with --sync-deletes). Baseline entries for this
+            // issue whose identity the export no longer carries are
+            // deletion candidates; the stored row must still match
+            // its baseline exactly, otherwise it is a conflict.
+            if sync_on && ctx.sync_deletes && source_number > 0 {
+                let prefix = format!("{source_number}|");
+                for jk in sync_state.keys_of("journal") {
+                    if !jk.starts_with(&prefix) || src_journal_keys.contains(&jk) {
+                        continue;
+                    }
+                    let entry = sync_state.get("journal", &jk).unwrap().clone();
+                    match journal_hash_by_id.get(&entry.dest_id) {
+                        None => {
+                            // Already gone on the target side.
+                            sync_state.remove("journal", &jk);
+                        }
+                        Some(h) if *h == entry.hash => {
+                            del(db, "journals", entry.dest_id)?;
+                            sync_state.remove("journal", &jk);
+                            n_journals_deleted += 1;
+                        }
+                        Some(_) => {
+                            sync_conflicts.push(conflict_obj(
+                                "journal",
+                                &jk,
+                                CONFLICT_LOCAL_EDIT_DELETE,
+                            ));
+                        }
+                    }
+                }
+            }
+            // Same treatment for time entries. The dedupe
+            // fingerprint is the full content tuple; the sync
+            // identity is (user, spent_on, created_at), with
+            // (hours, activity, comment) as the compared content.
+            let dest_time_rows: Vec<Row> = db
                 .scan("time_entries")
                 .map_err(|e| format!("scan time_entries: {e}"))?
                 .iter()
                 .filter(|r| cell_int(r, "time_entries", "issue_id") == Some(issue_id))
-                .map(|r| {
-                    let hours_bits = match cell(r, "time_entries", "hours") {
-                        Value::Float(f) => f.to_bits(),
-                        Value::Int(i) => (i as f64).to_bits(),
-                        _ => 0,
-                    };
-                    (
-                        cell_int(r, "time_entries", "user_id").unwrap_or(0),
-                        cell_text(r, "time_entries", "spent_on"),
-                        hours_bits,
-                        cell_text(r, "time_entries", "activity"),
-                        cell_text(r, "time_entries", "comment"),
-                        cell_int(r, "time_entries", "created_at").unwrap_or(0),
-                    )
-                })
+                .cloned()
                 .collect();
+            let time_hours_of = |r: &Row| -> f64 {
+                match cell(r, "time_entries", "hours") {
+                    Value::Float(f) => f,
+                    Value::Int(i) => i as f64,
+                    _ => 0.0,
+                }
+            };
+            let mut seen_time: HashSet<(i64, String, u64, String, String, i64)> =
+                dest_time_rows
+                    .iter()
+                    .map(|r| {
+                        (
+                            cell_int(r, "time_entries", "user_id").unwrap_or(0),
+                            cell_text(r, "time_entries", "spent_on"),
+                            time_hours_of(r).to_bits(),
+                            cell_text(r, "time_entries", "activity"),
+                            cell_text(r, "time_entries", "comment"),
+                            cell_int(r, "time_entries", "created_at").unwrap_or(0),
+                        )
+                    })
+                    .collect();
+            let mut time_by_identity: HashMap<(i64, String, i64), Vec<i64>> = HashMap::new();
+            let mut time_hash_by_id: HashMap<i64, String> = HashMap::new();
+            for r in &dest_time_rows {
+                let uid = cell_int(r, "time_entries", "user_id").unwrap_or(0);
+                let spent_on = cell_text(r, "time_entries", "spent_on");
+                let created = cell_int(r, "time_entries", "created_at").unwrap_or(0);
+                time_by_identity
+                    .entry((uid, spent_on, created))
+                    .or_default()
+                    .push(r.rowid as i64);
+                time_hash_by_id.insert(
+                    r.rowid as i64,
+                    time_hash(
+                        time_hours_of(r),
+                        &cell_text(r, "time_entries", "activity"),
+                        &cell_text(r, "time_entries", "comment"),
+                    ),
+                );
+            }
+            let mut src_time_keys: HashSet<String> = HashSet::new();
             if let Some(entries) = issue.get("time_entries").and_then(|v| v.as_arr()) {
                 for entry in entries {
                     let Some(spent_on) = jdate(entry, "spent_on") else {
@@ -2058,18 +2786,91 @@ fn import_project(db: &mut (dyn Store + '_), ctx: &mut Ctx, pdir: &Path, project
                     let activity =
                         ctx.mapping.activity(entry.get("activity").and_then(|v| v.as_str()));
                     let t_created = iso_or(jstr(entry, "created_at").as_deref(), issue_created);
+                    let t_comment = entry.str_or("comment", "");
                     let fingerprint = (
                         tuid,
                         spent_on.clone(),
                         hours.to_bits(),
                         activity.clone(),
-                        entry.str_or("comment", ""),
+                        t_comment.clone(),
                         t_created,
                     );
-                    if !seen_time.insert(fingerprint) {
+                    let tkey = format!("{source_number}|{tuid}|{spent_on}|{t_created}");
+                    src_time_keys.insert(tkey.clone());
+                    if seen_time.contains(&fingerprint) {
+                        // Already stored with this exact content:
+                        // adopt the baseline if it is missing.
+                        if sync_state.get("time_entry", &tkey).is_none() {
+                            if let Some(rid) = dest_time_rows
+                                .iter()
+                                .find(|r| {
+                                    cell_int(r, "time_entries", "user_id").unwrap_or(0) == tuid
+                                        && cell_text(r, "time_entries", "spent_on") == spent_on
+                                        && time_hours_of(r).to_bits() == hours.to_bits()
+                                        && cell_text(r, "time_entries", "activity") == activity
+                                        && cell_text(r, "time_entries", "comment") == t_comment
+                                        && cell_int(r, "time_entries", "created_at").unwrap_or(0)
+                                            == t_created
+                                })
+                                .map(|r| r.rowid as i64)
+                            {
+                                sync_state.set(
+                                    "time_entry",
+                                    &tkey,
+                                    rid,
+                                    time_hash(hours, &activity, &t_comment),
+                                );
+                            }
+                        }
                         continue;
                     }
-                    ins(
+                    // Same identity, different content: a source-side
+                    // edit. In-place rewrite under --sync-updates
+                    // when the stored row matches its baseline;
+                    // otherwise append-as-new.
+                    let identity_match = time_by_identity
+                        .get(&(tuid, spent_on.clone(), t_created))
+                        .and_then(|ids| ids.first().copied());
+                    if let Some(rid) = identity_match {
+                        if sync_on && ctx.sync_updates {
+                            let src_hash = time_hash(hours, &activity, &t_comment);
+                            let dst_hash =
+                                time_hash_by_id.get(&rid).cloned().unwrap_or_default();
+                            match sync_state.get("time_entry", &tkey).map(|b| b.hash.clone()) {
+                                Some(base) if base == dst_hash => {
+                                    db.update_partial(
+                                        "time_entries",
+                                        rid as u64,
+                                        &Patch::new()
+                                            .set("hours", vf(hours))
+                                            .set("activity", vt(&activity))
+                                            .set("comment", vt(&t_comment)),
+                                    )
+                                    .map_err(|e| format!("sync time entry {tkey}: {e}"))?;
+                                    sync_state.set("time_entry", &tkey, rid, src_hash.clone());
+                                    time_hash_by_id.insert(rid, src_hash);
+                                    seen_time.insert(fingerprint);
+                                    n_time_updated += 1;
+                                }
+                                Some(_) => {
+                                    sync_conflicts.push(conflict_obj(
+                                        "time_entry",
+                                        &tkey,
+                                        CONFLICT_LOCAL_EDIT,
+                                    ));
+                                }
+                                None => {
+                                    sync_conflicts.push(conflict_obj(
+                                        "time_entry",
+                                        &tkey,
+                                        CONFLICT_NO_BASELINE,
+                                    ));
+                                }
+                            }
+                            continue;
+                        }
+                    }
+                    let tid = ins(
                         db,
                         "time_entries",
                         &[
@@ -2078,46 +2879,61 @@ fn import_project(db: &mut (dyn Store + '_), ctx: &mut Ctx, pdir: &Path, project
                             ("spent_on", vt(&spent_on)),
                             ("hours", vf(hours)),
                             ("activity", vt(&activity)),
-                            ("comment", vt(&entry.str_or("comment", ""))),
+                            ("comment", vt(&t_comment)),
                             ("created_at", vi(t_created)),
                         ],
                     )?;
+                    seen_time.insert(fingerprint);
+                    sync_state.set(
+                        "time_entry",
+                        &tkey,
+                        tid,
+                        time_hash(hours, &activity, &t_comment),
+                    );
                     n_time_appended += 1;
+                }
+            }
+            // ---- propagate source-side time-entry
+            // deletions (only with --sync-deletes), same rule as
+            // journals above.
+            if sync_on && ctx.sync_deletes && source_number > 0 {
+                let prefix = format!("{source_number}|");
+                for tk in sync_state.keys_of("time_entry") {
+                    if !tk.starts_with(&prefix) || src_time_keys.contains(&tk) {
+                        continue;
+                    }
+                    let entry = sync_state.get("time_entry", &tk).unwrap().clone();
+                    match time_hash_by_id.get(&entry.dest_id) {
+                        None => {
+                            sync_state.remove("time_entry", &tk);
+                        }
+                        Some(h) if *h == entry.hash => {
+                            del(db, "time_entries", entry.dest_id)?;
+                            sync_state.remove("time_entry", &tk);
+                            n_time_deleted += 1;
+                        }
+                        Some(_) => {
+                            sync_conflicts.push(conflict_obj(
+                                "time_entry",
+                                &tk,
+                                CONFLICT_LOCAL_EDIT_DELETE,
+                            ));
+                        }
+                    }
                 }
             }
             n_issues_existing += 1;
             continue;
         }
-        let labels: Vec<String> = issue
-            .get("labels")
-            .and_then(|v| v.as_arr())
-            .map(|arr| arr.iter().filter_map(|v| v.as_str().map(|s| s.to_string())).collect())
-            .unwrap_or_default();
-        let tracker_name = match issue.get("tracker").and_then(|v| v.as_str()) {
-            Some(t) => ctx.mapping.tracker(Some(t)),
-            None => ctx
-                .mapping
-                .tracker_from_labels(&labels)
-                .unwrap_or_else(|| ctx.mapping.default_tracker.clone()),
-        };
-        let tracker_id = ctx.wf.tracker_id(db, &tracker_name)?;
-        let (status_name, status_closed) = match issue.get("status") {
-            Some(s) => (
-                s.str_or("name", ""),
-                s.get("closed").and_then(|v| v.as_bool()).unwrap_or(false),
-            ),
-            None => (String::new(), false),
-        };
-        let target_status = ctx.mapping.status(&status_name);
-        let status_id = ctx.wf.status_id(db, &target_status, status_closed)?;
-        let priority = ctx
-            .mapping
-            .priority(issue.get("priority").and_then(|v| v.as_str()), &labels);
-        let author_id = ctx
-            .users
-            .ensure(db, issue.get("author"), None)
-            .unwrap_or(owner_id);
-        let assignee_id = ctx.users.ensure(db, issue.get("assignee"), None);
+        // Field resolution is shared with the sync comparison
+        // (resolve_issue_fields), so the baseline recorded below is
+        // exactly what a later sync run recomputes for this issue.
+        let fields = resolve_issue_fields(ctx, db, issue, owner_id)?;
+        let tracker_id = fields.tracker_id;
+        let status_id = fields.status_id;
+        let priority = fields.priority;
+        let author_id = fields.author_id;
+        let assignee_id = fields.assignee_id;
         // source_number was computed at the top of the loop.
         let number = if source_number > 0 && !used_numbers.contains(&source_number) {
             source_number
@@ -2139,21 +2955,15 @@ fn import_project(db: &mut (dyn Store + '_), ctx: &mut Ctx, pdir: &Path, project
                 ("number", vi(number)),
                 ("tracker_id", vi(tracker_id)),
                 ("status_id", vi(status_id)),
-                ("subject", vt(&issue.str_or("subject", ""))),
-                ("description", vt(&issue.str_or("description", ""))),
+                ("subject", vt(&fields.subject)),
+                ("description", vt(&fields.description)),
                 ("author_id", vi(author_id)),
                 ("assignee_id", voi(assignee_id)),
                 ("priority", vi(priority)),
-                ("start_date", vot(jdate(issue, "start_date").as_deref())),
-                ("due_date", vot(jdate(issue, "due_date").as_deref())),
-                ("estimated_hours", vof(issue.get("estimated_hours").and_then(|v| v.as_f64()))),
-                (
-                    "done_ratio",
-                    voi(issue
-                        .get("done_ratio")
-                        .and_then(|v| v.as_i64())
-                        .map(|r| r.clamp(0, 100))),
-                ),
+                ("start_date", vot(fields.start_date.as_deref())),
+                ("due_date", vot(fields.due_date.as_deref())),
+                ("estimated_hours", vof(fields.estimated_hours)),
+                ("done_ratio", voi(fields.done_ratio)),
                 ("parent_issue_id", Value::Null),
                 ("created_at", vi(created)),
                 ("updated_at", vi(updated)),
@@ -2161,6 +2971,13 @@ fn import_project(db: &mut (dyn Store + '_), ctx: &mut Ctx, pdir: &Path, project
         )?;
         if source_number > 0 {
             number_map.insert(source_number, issue_id);
+            // Record the sync baseline for the row just imported.
+            sync_state.set(
+                "issue",
+                &source_number.to_string(),
+                issue_id,
+                fields.hash(),
+            );
         }
         if let Some(parent) = issue.get("parent_number").and_then(|v| v.as_i64()) {
             pending_parents.push((issue_id, parent));
@@ -2190,7 +3007,8 @@ fn import_project(db: &mut (dyn Store + '_), ctx: &mut Ctx, pdir: &Path, project
                 } else {
                     journal.get("comment").and_then(|v| v.as_str())
                 };
-                ins(
+                let j_created = iso_or(jstr(journal, "created_at").as_deref(), created);
+                let jid = ins(
                     db,
                     "journals",
                     &[
@@ -2198,12 +3016,20 @@ fn import_project(db: &mut (dyn Store + '_), ctx: &mut Ctx, pdir: &Path, project
                         ("user_id", vi(juid)),
                         ("comment", vot(comment)),
                         ("details", vt(&journal.str_or("details", ""))),
-                        (
-                            "created_at",
-                            vi(iso_or(jstr(journal, "created_at").as_deref(), created)),
-                        ),
+                        ("created_at", vi(j_created)),
                     ],
                 )?;
+                if source_number > 0 {
+                    sync_state.set(
+                        "journal",
+                        &format!("{source_number}|{juid}|{j_created}"),
+                        jid,
+                        journal_hash(
+                            comment.unwrap_or(""),
+                            &journal.str_or("details", ""),
+                        ),
+                    );
+                }
                 n_journals += 1;
             }
         }
@@ -2225,7 +3051,10 @@ fn import_project(db: &mut (dyn Store + '_), ctx: &mut Ctx, pdir: &Path, project
                 let Some(tuid) = ctx.users.ensure(db, entry.get("user"), None) else {
                     continue;
                 };
-                ins(
+                let activity =
+                    ctx.mapping.activity(entry.get("activity").and_then(|v| v.as_str()));
+                let t_created = iso_or(jstr(entry, "created_at").as_deref(), created);
+                let tid = ins(
                     db,
                     "time_entries",
                     &[
@@ -2233,17 +3062,19 @@ fn import_project(db: &mut (dyn Store + '_), ctx: &mut Ctx, pdir: &Path, project
                         ("user_id", vi(tuid)),
                         ("spent_on", vt(&spent_on)),
                         ("hours", vf(hours)),
-                        (
-                            "activity",
-                            vt(&ctx.mapping.activity(entry.get("activity").and_then(|v| v.as_str()))),
-                        ),
+                        ("activity", vt(&activity)),
                         ("comment", vt(&entry.str_or("comment", ""))),
-                        (
-                            "created_at",
-                            vi(iso_or(jstr(entry, "created_at").as_deref(), created)),
-                        ),
+                        ("created_at", vi(t_created)),
                     ],
                 )?;
+                if source_number > 0 {
+                    sync_state.set(
+                        "time_entry",
+                        &format!("{source_number}|{tuid}|{spent_on}|{t_created}"),
+                        tid,
+                        time_hash(hours, &activity, &entry.str_or("comment", "")),
+                    );
+                }
                 n_time += 1;
             }
         }
@@ -2265,6 +3096,173 @@ fn import_project(db: &mut (dyn Store + '_), ctx: &mut Ctx, pdir: &Path, project
         }
     }
 
+    // ---- parent-link updates for pre-existing issues ----
+    // Applied only for issues the content pass did not flag as
+    // conflicted (they were never queued otherwise). A parent move
+    // counts as an update of the issue.
+    if sync_on && ctx.sync_updates && !pending_parent_updates.is_empty() {
+        let current_parents: HashMap<i64, Option<i64>> = db
+            .scan("issues")
+            .map_err(|e| format!("scan issues: {e}"))?
+            .iter()
+            .filter(|r| cell_int(r, "issues", "project_id") == Some(project_id))
+            .map(|r| (r.rowid as i64, cell_int(r, "issues", "parent_issue_id")))
+            .collect();
+        for (rowid, parent_number) in pending_parent_updates {
+            let target = if parent_number == 0 {
+                None
+            } else {
+                match number_map.get(&parent_number) {
+                    Some(pid) if *pid != rowid => Some(*pid),
+                    _ => continue,
+                }
+            };
+            if current_parents.get(&rowid).copied().flatten() != target {
+                db.update_partial(
+                    "issues",
+                    rowid as u64,
+                    &Patch::new().set("parent_issue_id", voi(target)),
+                )
+                .map_err(|e| format!("patch parent of issue {rowid}: {e}"))?;
+                updated_issues.insert(rowid);
+            }
+        }
+    }
+
+    // ---- propagate source-side issue deletions ---------
+    // Only with --sync-deletes. A baseline issue whose number the
+    // export no longer carries is deleted — with its journals,
+    // time entries, commit links and search document — but ONLY
+    // when the issue and every imported child row still match
+    // their baselines exactly. Any local divergence makes the
+    // whole issue a conflict and nothing under it is touched.
+    // Rows created locally (no baseline) are never candidates.
+    if sync_on && ctx.sync_deletes {
+        let src_numbers: HashSet<i64> = issues
+            .iter()
+            .filter_map(|i| i.get("number").and_then(|v| v.as_i64()))
+            .collect();
+        for key_s in sync_state.keys_of("issue") {
+            let num: i64 = key_s.parse().unwrap_or(0);
+            if num <= 0 || src_numbers.contains(&num) {
+                continue;
+            }
+            let entry = sync_state.get("issue", &key_s).unwrap().clone();
+            let prefix = format!("{num}|");
+            let child_keys: Vec<(String, String)> = ["journal", "time_entry"]
+                .iter()
+                .flat_map(|kind| {
+                    sync_state
+                        .keys_of(kind)
+                        .into_iter()
+                        .filter(|k| k.starts_with(&prefix))
+                        .map(move |k| (kind.to_string(), k))
+                })
+                .collect();
+            let dest_row = db
+                .scan("issues")
+                .map_err(|e| format!("scan issues: {e}"))?
+                .iter()
+                .find(|r| {
+                    r.rowid as i64 == entry.dest_id
+                        && cell_int(r, "issues", "project_id") == Some(project_id)
+                })
+                .cloned();
+            let Some(dest_row) = dest_row else {
+                // Already gone on the target side: just drop the
+                // baseline entries.
+                for (kind, ck) in &child_keys {
+                    sync_state.remove(kind, ck);
+                }
+                sync_state.remove("issue", &key_s);
+                continue;
+            };
+            let mut clean = IssueFields::from_row(&dest_row).hash() == entry.hash;
+            if clean {
+                // Every imported child must also be untouched.
+                for (kind, ck) in &child_keys {
+                    let centry = sync_state.get(kind, ck).unwrap().clone();
+                    let table = if kind == "journal" { "journals" } else { "time_entries" };
+                    let row = db
+                        .scan(table)
+                        .map_err(|e| format!("scan {table}: {e}"))?
+                        .iter()
+                        .find(|r| r.rowid as i64 == centry.dest_id)
+                        .cloned();
+                    let ok = match (kind.as_str(), row) {
+                        (.., Some(r)) if kind == "journal" => {
+                            journal_hash(
+                                &cell_text(&r, "journals", "comment"),
+                                &cell_text(&r, "journals", "details"),
+                            ) == centry.hash
+                        }
+                        (.., Some(r)) => {
+                            let hours = match cell(&r, "time_entries", "hours") {
+                                Value::Float(f) => f,
+                                Value::Int(i) => i as f64,
+                                _ => 0.0,
+                            };
+                            time_hash(
+                                hours,
+                                &cell_text(&r, "time_entries", "activity"),
+                                &cell_text(&r, "time_entries", "comment"),
+                            ) == centry.hash
+                        }
+                        _ => false,
+                    };
+                    if !ok {
+                        clean = false;
+                        break;
+                    }
+                }
+            }
+            if !clean {
+                sync_conflicts.push(conflict_obj(
+                    "issue",
+                    &key_s,
+                    CONFLICT_LOCAL_EDIT_DELETE,
+                ));
+                continue;
+            }
+            let issue_id = entry.dest_id;
+            for table in ["journals", "time_entries", "issue_commits"] {
+                let key_col = "issue_id";
+                for r in db.scan(table).map_err(|e| format!("scan {table}: {e}"))? {
+                    if cell_int(&r, table, key_col) == Some(issue_id) {
+                        del(db, table, r.rowid as i64)?;
+                    }
+                }
+            }
+            for r in db
+                .scan("pr_issue_links")
+                .map_err(|e| format!("scan pr_issue_links: {e}"))?
+            {
+                if cell_int(&r, "pr_issue_links", "issue_id") == Some(issue_id) {
+                    del(db, "pr_issue_links", r.rowid as i64)?;
+                }
+            }
+            // Children of the deleted issue lose their parent link
+            // rather than pointing at a row that no longer exists.
+            for r in db.scan("issues").map_err(|e| format!("scan issues: {e}"))? {
+                if cell_int(&r, "issues", "parent_issue_id") == Some(issue_id) {
+                    db.update_partial(
+                        "issues",
+                        r.rowid,
+                        &Patch::new().set("parent_issue_id", Value::Null),
+                    )
+                    .map_err(|e| format!("unlink child issue: {e}"))?;
+                }
+            }
+            delete_search_doc(db, "issue", issue_id)?;
+            del(db, "issues", issue_id)?;
+            for (kind, ck) in &child_keys {
+                sync_state.remove(kind, ck);
+            }
+            sync_state.remove("issue", &key_s);
+            n_issues_deleted += 1;
+        }
+    }
+
     // ---- wiki --------------------------------------------------------------
     let wiki_doc = load_json_opt(&pdir.join("wiki.json")).unwrap_or(J::Arr(vec![]));
     let wiki_pages = wiki_doc.as_arr().cloned().unwrap_or_default();
@@ -2282,10 +3280,165 @@ fn import_project(db: &mut (dyn Store + '_), ctx: &mut Ctx, pdir: &Path, project
         if title.is_empty() {
             continue;
         }
-        if title_map.contains_key(&title) {
-            ctx.warnings.push(format!(
-                "project {key}: wiki page '{title}' already exists; skipped"
-            ));
+        if let Some(&page_id) = title_map.get(&title) {
+            // With --sync-updates, a source-side change to
+            // an existing page is propagated version by version when
+            // the stored page still matches its baseline; without
+            // the flag the append-only behaviour stands (page skipped).
+            if sync_on && ctx.sync_updates {
+                let mut versions: Vec<J> = page
+                    .get("versions")
+                    .and_then(|v| v.as_arr())
+                    .cloned()
+                    .unwrap_or_default();
+                versions.sort_by_key(|v| v.get("version").and_then(|n| n.as_i64()).unwrap_or(0));
+                if !versions.is_empty() {
+                    let mut dest_versions: Vec<Row> = db
+                        .scan("wiki_versions")
+                        .map_err(|e| format!("scan wiki_versions: {e}"))?
+                        .iter()
+                        .filter(|r| cell_int(r, "wiki_versions", "page_id") == Some(page_id))
+                        .cloned()
+                        .collect();
+                    dest_versions
+                        .sort_by_key(|r| cell_int(r, "wiki_versions", "version").unwrap_or(0));
+                    let dest_parts: Vec<(String, i64, String, i64)> = dest_versions
+                        .iter()
+                        .map(|r| {
+                            (
+                                cell_text(r, "wiki_versions", "body"),
+                                cell_int(r, "wiki_versions", "author_id").unwrap_or(0),
+                                cell_text(r, "wiki_versions", "comment"),
+                                cell_int(r, "wiki_versions", "created_at").unwrap_or(0),
+                            )
+                        })
+                        .collect();
+                    let dest_hash = wiki_hash(&dest_parts);
+                    let first_created = iso_or(
+                        jstr(&versions[0], "created_at").as_deref(),
+                        project_created,
+                    );
+                    let created_by = ctx
+                        .users
+                        .ensure(db, versions[0].get("author"), None)
+                        .unwrap_or(owner_id);
+                    let mut src_parts: Vec<(String, i64, String, i64)> = Vec::new();
+                    let mut last_created = first_created;
+                    for v in &versions {
+                        let v_created =
+                            iso_or(jstr(v, "created_at").as_deref(), last_created);
+                        last_created = v_created;
+                        let v_author = ctx
+                            .users
+                            .ensure(db, v.get("author"), None)
+                            .unwrap_or(created_by);
+                        src_parts.push((
+                            v.str_or("body", ""),
+                            v_author,
+                            v.str_or("comment", ""),
+                            v_created,
+                        ));
+                    }
+                    let src_hash = wiki_hash(&src_parts);
+                    match sync_state.get("wiki", &title).map(|b| b.hash.clone()) {
+                        Some(base) if base == dest_hash => {
+                            if src_hash != base {
+                                if src_parts.len() < dest_parts.len() && !ctx.sync_deletes {
+                                    sync_conflicts.push(conflict_obj(
+                                        "wiki",
+                                        &title,
+                                        "source removed wiki versions; not applied without --sync-deletes",
+                                    ));
+                                } else {
+                                    for (idx, part) in src_parts.iter().enumerate() {
+                                        if let Some(drow) = dest_versions.get(idx) {
+                                            if dest_parts[idx] != *part {
+                                                db.update_partial(
+                                                    "wiki_versions",
+                                                    drow.rowid,
+                                                    &Patch::new()
+                                                        .set("body", vt(&part.0))
+                                                        .set("author_id", vi(part.1))
+                                                        .set("comment", vt(&part.2))
+                                                        .set("created_at", vi(part.3)),
+                                                )
+                                                .map_err(|e| {
+                                                    format!("sync wiki '{title}': {e}")
+                                                })?;
+                                            }
+                                        } else {
+                                            ins(
+                                                db,
+                                                "wiki_versions",
+                                                &[
+                                                    ("page_id", vi(page_id)),
+                                                    ("version", vi(idx as i64 + 1)),
+                                                    ("body", vt(&part.0)),
+                                                    ("author_id", vi(part.1)),
+                                                    ("comment", vt(&part.2)),
+                                                    ("created_at", vi(part.3)),
+                                                ],
+                                            )?;
+                                        }
+                                    }
+                                    if src_parts.len() < dest_parts.len() {
+                                        for drow in &dest_versions[src_parts.len()..] {
+                                            del(db, "wiki_versions", drow.rowid as i64)?;
+                                        }
+                                    }
+                                    let last = src_parts.last().cloned();
+                                    db.update_partial(
+                                        "wiki_pages",
+                                        page_id as u64,
+                                        &Patch::new()
+                                            .set("current_version", vi(src_parts.len() as i64))
+                                            .set(
+                                                "updated_at",
+                                                vi(last.as_ref().map(|p| p.3).unwrap_or(first_created)),
+                                            ),
+                                    )
+                                    .map_err(|e| format!("sync wiki page '{title}': {e}"))?;
+                                    update_search_doc(
+                                        db,
+                                        "wiki",
+                                        page_id,
+                                        &title,
+                                        last.as_ref().map(|p| p.0.as_str()).unwrap_or(""),
+                                    )?;
+                                    sync_state.set("wiki", &title, page_id, src_hash);
+                                    n_wiki_updated += 1;
+                                }
+                            }
+                        }
+                        Some(_) => {
+                            if src_hash == dest_hash {
+                                sync_state.set("wiki", &title, page_id, src_hash);
+                            } else {
+                                sync_conflicts.push(conflict_obj(
+                                    "wiki",
+                                    &title,
+                                    CONFLICT_LOCAL_EDIT,
+                                ));
+                            }
+                        }
+                        None => {
+                            if src_hash == dest_hash {
+                                sync_state.set("wiki", &title, page_id, src_hash);
+                            } else {
+                                sync_conflicts.push(conflict_obj(
+                                    "wiki",
+                                    &title,
+                                    CONFLICT_NO_BASELINE,
+                                ));
+                            }
+                        }
+                    }
+                }
+            } else {
+                ctx.warnings.push(format!(
+                    "project {key}: wiki page '{title}' already exists; skipped"
+                ));
+            }
             continue;
         }
         let mut versions: Vec<J> = page
@@ -2320,6 +3473,7 @@ fn import_project(db: &mut (dyn Store + '_), ctx: &mut Ctx, pdir: &Path, project
         )?;
         let mut last_created = first_created;
         let mut last_body = String::new();
+        let mut sync_parts: Vec<(String, i64, String, i64)> = Vec::new();
         for (idx, version) in versions.iter().enumerate() {
             let v_created = iso_or(jstr(version, "created_at").as_deref(), last_created);
             last_created = v_created;
@@ -2340,6 +3494,12 @@ fn import_project(db: &mut (dyn Store + '_), ctx: &mut Ctx, pdir: &Path, project
                     ("created_at", vi(v_created)),
                 ],
             )?;
+            sync_parts.push((
+                last_body.clone(),
+                v_author,
+                version.str_or("comment", ""),
+                v_created,
+            ));
         }
         db.update_partial(
             "wiki_pages",
@@ -2347,6 +3507,7 @@ fn import_project(db: &mut (dyn Store + '_), ctx: &mut Ctx, pdir: &Path, project
             &Patch::new().set("updated_at", vi(last_created)),
         )
         .map_err(|e| format!("patch wiki page {page_id}: {e}"))?;
+        sync_state.set("wiki", &title, page_id, wiki_hash(&sync_parts));
         ins(
             db,
             "search_docs",
@@ -2374,6 +3535,70 @@ fn import_project(db: &mut (dyn Store + '_), ctx: &mut Ctx, pdir: &Path, project
                 )
                 .map_err(|e| format!("patch wiki parent {page_id}: {e}"))?;
             }
+        }
+    }
+
+    // ---- propagate source-side wiki deletions ----------
+    // Only with --sync-deletes; the stored page (all its versions)
+    // must still match its baseline exactly.
+    if sync_on && ctx.sync_deletes {
+        let src_titles: HashSet<String> = wiki_pages
+            .iter()
+            .map(|p| p.str_or("title", ""))
+            .filter(|t| !t.is_empty())
+            .collect();
+        for title in sync_state.keys_of("wiki") {
+            if src_titles.contains(&title) {
+                continue;
+            }
+            let entry = sync_state.get("wiki", &title).unwrap().clone();
+            let page_row = db
+                .scan("wiki_pages")
+                .map_err(|e| format!("scan wiki_pages: {e}"))?
+                .iter()
+                .find(|r| {
+                    r.rowid as i64 == entry.dest_id
+                        && cell_int(r, "wiki_pages", "project_id") == Some(project_id)
+                })
+                .cloned();
+            let Some(_page_row) = page_row else {
+                sync_state.remove("wiki", &title);
+                continue;
+            };
+            let mut dest_versions: Vec<Row> = db
+                .scan("wiki_versions")
+                .map_err(|e| format!("scan wiki_versions: {e}"))?
+                .iter()
+                .filter(|r| cell_int(r, "wiki_versions", "page_id") == Some(entry.dest_id))
+                .cloned()
+                .collect();
+            dest_versions.sort_by_key(|r| cell_int(r, "wiki_versions", "version").unwrap_or(0));
+            let dest_parts: Vec<(String, i64, String, i64)> = dest_versions
+                .iter()
+                .map(|r| {
+                    (
+                        cell_text(r, "wiki_versions", "body"),
+                        cell_int(r, "wiki_versions", "author_id").unwrap_or(0),
+                        cell_text(r, "wiki_versions", "comment"),
+                        cell_int(r, "wiki_versions", "created_at").unwrap_or(0),
+                    )
+                })
+                .collect();
+            if wiki_hash(&dest_parts) != entry.hash {
+                sync_conflicts.push(conflict_obj(
+                    "wiki",
+                    &title,
+                    CONFLICT_LOCAL_EDIT_DELETE,
+                ));
+                continue;
+            }
+            for r in &dest_versions {
+                del(db, "wiki_versions", r.rowid as i64)?;
+            }
+            delete_search_doc(db, "wiki", entry.dest_id)?;
+            del(db, "wiki_pages", entry.dest_id)?;
+            sync_state.remove("wiki", &title);
+            n_wiki_deleted += 1;
         }
     }
 
@@ -2410,6 +3635,17 @@ fn import_project(db: &mut (dyn Store + '_), ctx: &mut Ctx, pdir: &Path, project
         // (incremental mode): those PRs are left untouched instead of
         // being imported a second time under a fresh number.
         let preexisting_pr_numbers: HashSet<i64> = used_pr.clone();
+        // The same pre-existing PRs with their full rows, for the
+        // Sync content comparison.
+        let preexisting_pr_rows: HashMap<i64, Row> = db
+            .scan("pull_requests")
+            .map_err(|e| format!("scan pull_requests: {e}"))?
+            .iter()
+            .filter(|r| cell_int(r, "pull_requests", "repository_id") == Some(rid))
+            .filter_map(|r| {
+                cell_int(r, "pull_requests", "number").map(|n| (n, r.clone()))
+            })
+            .collect();
         for pull in &pulls {
             let source_branch = pull.str_or("source_branch", "");
             let target_branch = pull.str_or("target_branch", "");
@@ -2421,6 +3657,111 @@ fn import_project(db: &mut (dyn Store + '_), ctx: &mut Ctx, pdir: &Path, project
             let source_number = pull.get("number").and_then(|v| v.as_i64()).unwrap_or(0);
             if source_number > 0 && preexisting_pr_numbers.contains(&source_number) {
                 n_pulls_existing += 1;
+                // Propagate a source-side update of the
+                // stored PR (only with --sync-updates), under the
+                // same three-hash rule as issues.
+                if sync_on && ctx.sync_updates {
+                    if let Some(dst_row) = preexisting_pr_rows.get(&source_number) {
+                        let p_author = ctx
+                            .users
+                            .ensure(db, pull.get("author"), None)
+                            .unwrap_or(owner_id);
+                        let p_merged_by = ctx.users.ensure(db, pull.get("merged_by"), None);
+                        let p_merged_at = pull
+                            .get("merged_at")
+                            .and_then(|v| v.as_str())
+                            .and_then(parse_iso);
+                        let p_method = match pull.get("merge_method").and_then(|v| v.as_str()) {
+                            Some("merge") => Some("merge"),
+                            Some("squash") => Some("squash"),
+                            _ => None,
+                        };
+                        let src_hash = pr_hash(
+                            &source_branch,
+                            &target_branch,
+                            &pull.str_or("title", ""),
+                            &pull.str_or("body", ""),
+                            status,
+                            p_author,
+                            p_merged_by,
+                            p_merged_at,
+                            p_method,
+                        );
+                        let dst_method = {
+                            let s = cell_text(dst_row, "pull_requests", "merge_method");
+                            if s.is_empty() { None } else { Some(s) }
+                        };
+                        let dst_hash = pr_hash(
+                            &cell_text(dst_row, "pull_requests", "source_branch"),
+                            &cell_text(dst_row, "pull_requests", "target_branch"),
+                            &cell_text(dst_row, "pull_requests", "title"),
+                            &cell_text(dst_row, "pull_requests", "body"),
+                            &cell_text(dst_row, "pull_requests", "status"),
+                            cell_int(dst_row, "pull_requests", "author_id").unwrap_or(0),
+                            cell_int(dst_row, "pull_requests", "merged_by"),
+                            cell_int(dst_row, "pull_requests", "merged_at"),
+                            dst_method.as_deref(),
+                        );
+                        let key_s = source_number.to_string();
+                        let pr_row_id = dst_row.rowid as i64;
+                        match sync_state.get("pull", &key_s).map(|b| b.hash.clone()) {
+                            Some(base) if base == dst_hash => {
+                                if src_hash != base {
+                                    let p_created = iso_or(
+                                        jstr(pull, "created_at").as_deref(),
+                                        project_created,
+                                    );
+                                    db.update_partial(
+                                        "pull_requests",
+                                        dst_row.rowid,
+                                        &Patch::new()
+                                            .set("source_branch", vt(&source_branch))
+                                            .set("target_branch", vt(&target_branch))
+                                            .set("title", vt(&pull.str_or("title", "")))
+                                            .set("body", vt(&pull.str_or("body", "")))
+                                            .set("status", vt(status))
+                                            .set("author_id", vi(p_author))
+                                            .set("merged_by", voi(p_merged_by))
+                                            .set("merged_at", voi(p_merged_at))
+                                            .set("merge_method", vot(p_method))
+                                            .set(
+                                                "updated_at",
+                                                vi(iso_or(
+                                                    jstr(pull, "updated_at").as_deref(),
+                                                    p_created,
+                                                )),
+                                            ),
+                                    )
+                                    .map_err(|e| format!("sync PR #{source_number}: {e}"))?;
+                                    sync_state.set("pull", &key_s, pr_row_id, src_hash);
+                                    n_pulls_updated += 1;
+                                }
+                            }
+                            Some(_) => {
+                                if src_hash == dst_hash {
+                                    sync_state.set("pull", &key_s, pr_row_id, src_hash);
+                                } else {
+                                    sync_conflicts.push(conflict_obj(
+                                        "pull",
+                                        &key_s,
+                                        CONFLICT_LOCAL_EDIT,
+                                    ));
+                                }
+                            }
+                            None => {
+                                if src_hash == dst_hash {
+                                    sync_state.set("pull", &key_s, pr_row_id, src_hash);
+                                } else {
+                                    sync_conflicts.push(conflict_obj(
+                                        "pull",
+                                        &key_s,
+                                        CONFLICT_NO_BASELINE,
+                                    ));
+                                }
+                            }
+                        }
+                    }
+                }
                 continue;
             }
             let source_missing =
@@ -2507,6 +3848,24 @@ fn import_project(db: &mut (dyn Store + '_), ctx: &mut Ctx, pdir: &Path, project
                     ("updated_at", vi(iso_or(jstr(pull, "updated_at").as_deref(), created))),
                 ],
             )?;
+            if source_number > 0 {
+                sync_state.set(
+                    "pull",
+                    &source_number.to_string(),
+                    pr_id,
+                    pr_hash(
+                        &source_branch,
+                        &target_branch,
+                        &pull.str_or("title", ""),
+                        &pull.str_or("body", ""),
+                        status,
+                        author_id,
+                        merged_by,
+                        merged_at,
+                        method,
+                    ),
+                );
+            }
             if let Some(comments) = pull.get("comments").and_then(|v| v.as_arr()) {
                 for comment in comments {
                     let cuid = ctx
@@ -2537,6 +3896,77 @@ fn import_project(db: &mut (dyn Store + '_), ctx: &mut Ctx, pdir: &Path, project
                 }
             }
             n_pulls += 1;
+        }
+        // ---- propagate source-side PR deletions -------
+        // Only with --sync-deletes; the stored PR must still match
+        // its baseline exactly. Its comments go with it.
+        if sync_on && ctx.sync_deletes {
+            let src_pr_numbers: HashSet<i64> = pulls
+                .iter()
+                .filter_map(|p| p.get("number").and_then(|v| v.as_i64()))
+                .collect();
+            for key_s in sync_state.keys_of("pull") {
+                let num: i64 = key_s.parse().unwrap_or(0);
+                if num <= 0 || src_pr_numbers.contains(&num) {
+                    continue;
+                }
+                let entry = sync_state.get("pull", &key_s).unwrap().clone();
+                let row = db
+                    .scan("pull_requests")
+                    .map_err(|e| format!("scan pull_requests: {e}"))?
+                    .iter()
+                    .find(|r| {
+                        r.rowid as i64 == entry.dest_id
+                            && cell_int(r, "pull_requests", "repository_id") == Some(rid)
+                    })
+                    .cloned();
+                let Some(row) = row else {
+                    sync_state.remove("pull", &key_s);
+                    continue;
+                };
+                let dst_method = {
+                    let s = cell_text(&row, "pull_requests", "merge_method");
+                    if s.is_empty() { None } else { Some(s) }
+                };
+                let dst_hash = pr_hash(
+                    &cell_text(&row, "pull_requests", "source_branch"),
+                    &cell_text(&row, "pull_requests", "target_branch"),
+                    &cell_text(&row, "pull_requests", "title"),
+                    &cell_text(&row, "pull_requests", "body"),
+                    &cell_text(&row, "pull_requests", "status"),
+                    cell_int(&row, "pull_requests", "author_id").unwrap_or(0),
+                    cell_int(&row, "pull_requests", "merged_by"),
+                    cell_int(&row, "pull_requests", "merged_at"),
+                    dst_method.as_deref(),
+                );
+                if dst_hash != entry.hash {
+                    sync_conflicts.push(conflict_obj(
+                        "pull",
+                        &key_s,
+                        CONFLICT_LOCAL_EDIT_DELETE,
+                    ));
+                    continue;
+                }
+                for r in db
+                    .scan("pr_comments")
+                    .map_err(|e| format!("scan pr_comments: {e}"))?
+                {
+                    if cell_int(&r, "pr_comments", "pr_id") == Some(entry.dest_id) {
+                        del(db, "pr_comments", r.rowid as i64)?;
+                    }
+                }
+                for r in db
+                    .scan("pr_issue_links")
+                    .map_err(|e| format!("scan pr_issue_links: {e}"))?
+                {
+                    if cell_int(&r, "pr_issue_links", "pr_id") == Some(entry.dest_id) {
+                        del(db, "pr_issue_links", r.rowid as i64)?;
+                    }
+                }
+                del(db, "pull_requests", entry.dest_id)?;
+                sync_state.remove("pull", &key_s);
+                n_pulls_deleted += 1;
+            }
         }
     } else {
         // No repository was imported for this project: every pull
@@ -2617,10 +4047,21 @@ fn import_project(db: &mut (dyn Store + '_), ctx: &mut Ctx, pdir: &Path, project
         ("members", jnum(member_count)),
         ("issues", jnum(n_issues)),
         ("issues_existing", jnum(n_issues_existing)),
+        ("issues_updated", jnum(updated_issues.len() as i64)),
+        ("issues_deleted", jnum(n_issues_deleted)),
         ("journals", jnum(n_journals)),
         ("journals_appended", jnum(n_journals_appended)),
+        ("journals_updated", jnum(n_journals_updated)),
+        ("journals_deleted", jnum(n_journals_deleted)),
         ("time_entries", jnum(n_time)),
         ("time_entries_appended", jnum(n_time_appended)),
+        ("time_entries_updated", jnum(n_time_updated)),
+        ("time_entries_deleted", jnum(n_time_deleted)),
+        ("wiki_updated", jnum(n_wiki_updated)),
+        ("wiki_deleted", jnum(n_wiki_deleted)),
+        ("pull_requests_updated", jnum(n_pulls_updated)),
+        ("pull_requests_deleted", jnum(n_pulls_deleted)),
+        ("sync_conflicts", J::Arr(sync_conflicts)),
         ("issues_renumbered", jnum(n_renumbered)),
         ("wiki_pages", jnum(n_wiki)),
         ("pull_requests", jnum(n_pulls)),
@@ -2637,6 +4078,11 @@ fn import_project(db: &mut (dyn Store + '_), ctx: &mut Ctx, pdir: &Path, project
         ),
     ];
     pairs.extend(extra);
+    // Hand the updated baseline to the caller, which persists it
+    // only after this project's batch has committed (a rolled-back
+    // project must not leave a baseline describing rows that do
+    // not exist).
+    ctx.sync_pending = Some((key.to_string(), sync_state));
     Ok(report_obj(pairs))
 }
 
@@ -2656,6 +4102,10 @@ fn resync_after_rollback(
 ) {
     ctx.users.created.truncate(created_snapshot);
     ctx.users.by_source_id.clear();
+    // The rolled-back project's baseline was never committed to
+    // disk; drop the in-memory copy too (the caller only persists
+    // ctx.sync_pending after a successful batch).
+    ctx.sync_pending = None;
     if let Ok(fresh) = Users::load(db, &ctx.users.source_kind.clone()) {
         ctx.users.by_login = fresh.by_login;
     }
@@ -2810,7 +4260,7 @@ fn import_work_time_tail(
 // main
 // ===========================================================================
 
-const USAGE: &str = "usage: mikazuchi-import <export-dir> <data-dir> [--mapping FILE] [--force] [--incremental] [--owner LOGIN] [--kb-project KEY] [--report FILE]";
+const USAGE: &str = "usage: mikazuchi-import <export-dir> <data-dir> [--mapping FILE] [--force] [--incremental [--sync-updates] [--sync-deletes]] [--owner LOGIN] [--kb-project KEY] [--report FILE]";
 
 fn run() -> Result<i32, String> {
     let args: Vec<String> = std::env::args().skip(1).collect();
@@ -2821,11 +4271,23 @@ fn run() -> Result<i32, String> {
     let mut kb_project: Option<String> = None;
     let mut force = false;
     let mut incremental = false;
+    let mut sync_updates = false;
+    let mut sync_deletes = false;
     let mut i = 0;
     while i < args.len() {
         match args[i].as_str() {
             "--force" => force = true,
             "--incremental" => incremental = true,
+            // Opt-in propagation of
+            // source-side updates / deletions during an incremental
+            // merge. Both default to off (append-only stays the
+            // default); --sync is the shorthand for both.
+            "--sync-updates" => sync_updates = true,
+            "--sync-deletes" => sync_deletes = true,
+            "--sync" => {
+                sync_updates = true;
+                sync_deletes = true;
+            }
             "--mapping" => {
                 i += 1;
                 mapping_file = Some(PathBuf::from(args.get(i).ok_or(USAGE)?));
@@ -2940,8 +4402,10 @@ fn run() -> Result<i32, String> {
         );
         eprintln!("nothing was imported. Re-run with --force to skip the conflicting projects and import the rest,");
         eprintln!("or with --incremental to append only what is new in the export to the existing projects");
-        eprintln!("(append-only: new issues / PRs / wiki pages / KB articles are added, new journals and");
-        eprintln!("time entries are appended to existing issues; existing rows are never updated or deleted).");
+        eprintln!("(append-only by default: new issues / PRs / wiki pages / KB articles are added, new journals and");
+        eprintln!("time entries are appended to existing issues; existing rows are never updated or deleted.");
+        eprintln!("Add --sync-updates / --sync-deletes to also propagate source-side changes and deletions");
+        eprintln!("to rows that have not been edited locally since the import; conflicts are reported, never overwritten).");
         return Ok(1);
     }
 
@@ -2975,6 +4439,9 @@ fn run() -> Result<i32, String> {
         data_dir: &data_dir,
         owner_override,
         warnings: Vec::new(),
+        sync_updates,
+        sync_deletes,
+        sync_pending: None,
     };
     let mut project_reports: Vec<(String, J)> = Vec::new();
     for input in &inputs {
@@ -3017,6 +4484,18 @@ fn run() -> Result<i32, String> {
         });
         match outcome {
             Ok(report) => {
+                // The batch committed: persist the sync baseline
+                // the import produced. A failure here is
+                // a warning, not a failed import — the data is in;
+                // only future sync runs lose their reference point
+                // for the rows whose baseline could not be saved.
+                if let Some((k, st)) = ctx.sync_pending.take() {
+                    if let Err(e) = save_sync_state(&data_dir, &k, &st) {
+                        ctx.warnings.push(format!(
+                            "project {k}: could not save the sync baseline: {e}"
+                        ));
+                    }
+                }
                 println!(
                     "project {}: {}",
                     input.key,

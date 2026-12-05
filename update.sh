@@ -21,10 +21,12 @@
 #   old version, and exit non-zero.
 #
 # Compatibility rule (see docs/update-procedure.md): updates must
-# never require a manual data conversion. Disk format, config and
-# OKUNINUSHI_* environment variables stay backward compatible; the
-# new binary reads existing data as-is, exactly as every phase so
-# far has done.
+# never require a manual data conversion. Within the current
+# formats, disk format, config and OKUNINUSHI_* environment
+# variables stay backward compatible and the new binary reads
+# existing data as-is. Readers for formats that predate the
+# rename were removed in v2.25 (see CHANGELOG): data still in such
+# a format must be migrated with an earlier release first.
 #
 # Expected duration: ~10 min with tests, ~4 min with --skip-tests.
 
@@ -130,7 +132,7 @@ start_server() {
     nohup ./bin/okuninushi serve >> okuninushi.log 2>&1 &
     for i in $(seq 1 30); do
         sleep 1
-        if curl -s -o /dev/null "http://127.0.0.1:${PORT}/login"; then return 0; fi
+        if curl -s -o /dev/null "http://127.0.0.1:$PORT/login"; then return 0; fi
     done
     return 1
 }
@@ -151,8 +153,8 @@ if [ "$ROLLBACK" -eq 0 ]; then
         cp upload/ja.yml upload/en.yml locales/
         # 4. start + smoke check
         if start_server; then
-            code_login="$(curl -s -o /dev/null -w '%{http_code}' "http://127.0.0.1:${PORT}/login")"
-            code_root="$(curl -s -o /dev/null -w '%{http_code}' "http://127.0.0.1:${PORT}/")"
+            code_login="$(curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:$PORT/login)"
+            code_root="$(curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:$PORT/)"
             echo "smoke: /login=$code_login /=$code_root"
             [ "$code_login" = "200" ] || fail "login page not 200"
             ./bin/omoikane-cli data/okuninushi.db tables 2>/dev/null \
@@ -189,6 +191,34 @@ if [ "$ROLLBACK" -eq 0 ]; then
                         exit bad
                     }' "/tmp/counts-before-${TS}.txt" "/tmp/counts-after-${TS}.txt" \
                     || fail "data counts changed across the update"
+            fi
+            # Smoke item: the data directory must be owner-only
+            # (700). Policy: warn, never chmod automatically and
+            # never fail the update over it: silently changing
+            # permissions (or rolling back a good binary swap)
+            # could break a deliberately different local setup,
+            # while restore (ukemochi) already enforces 700 on
+            # every restore it performs. The warning names the
+            # exact fix, and the post-update check below repeats
+            # it.
+            DATA_MODE_SMOKE="$(stat -c %a data 2>/dev/null || echo '')"
+            echo "smoke: data permissions=${DATA_MODE_SMOKE:-unknown} (want 700)"
+            if [ -n "$DATA_MODE_SMOKE" ] && [ "$DATA_MODE_SMOKE" != "700" ]; then
+                echo "WARNING: data directory permissions are ${DATA_MODE_SMOKE}, not 700" >&2
+                echo "         restrict them to the owner with: chmod 700 $APP/data" >&2
+            fi
+            # Optional companion check: when a dedicated CI runner
+            # account exists on this host, the database must not be
+            # readable by it. There is no such account on every
+            # host, so this runs
+            # only when the account is present and never fails the
+            # update — it is a report, like the warning above.
+            if id okuninushi-ci >/dev/null 2>&1 && command -v runuser >/dev/null 2>&1; then
+                if runuser -u okuninushi-ci -- test -r data/okuninushi.db 2>/dev/null; then
+                    echo "WARNING: user okuninushi-ci can read data/okuninushi.db; restrict data to 700" >&2
+                else
+                    echo "smoke: user okuninushi-ci cannot read the database (as expected)"
+                fi
             fi
         else
             fail "server did not come up"

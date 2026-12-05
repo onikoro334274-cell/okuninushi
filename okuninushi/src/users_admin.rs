@@ -309,6 +309,11 @@ pub async fn admin_users_create(state: AppState, req: Request) -> Response {
         let conn = state.db.lock().unwrap();
         match db::create_user(&conn, &kept.login, &display, &hash, kept.is_admin) {
             Ok(id) => {
+                // Forced password change:
+                // while the site setting is on, an account created
+                // here with an admin-chosen initial password must
+                // replace it at its first web login.
+                let _ = db::flag_password_change_if_enforced(&conn, id, false);
                 if !kept.email.is_empty() {
                     // The mail address is the notification
                     // address; mail delivery itself stays opt-in

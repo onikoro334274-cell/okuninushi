@@ -35,6 +35,7 @@ import os
 import re
 import shutil
 import socket
+import stat
 import subprocess
 import sys
 import tempfile
@@ -94,6 +95,33 @@ def backup_env(data_dir: str) -> dict:
 
 def list_archives(backup_dir: str) -> list[str]:
     return sorted(glob.glob(os.path.join(backup_dir, "*_okuninushi_backup.tar")))
+
+
+def mode_of(path: str) -> int:
+    return stat.S_IMODE(os.stat(path).st_mode)
+
+
+def check_private_tree(root: str, label: str) -> None:
+    """After a restore the data directory is
+    0700 and nothing inside it is group/other accessible, however
+    loose the archived modes or the process umask were."""
+    if os.name == "nt":
+        check(f"#34 {label}: permission check skipped on Windows", True)
+        return
+    check(f"#34 {label}: data dir is 0700", mode_of(root) == 0o700,
+          f"mode={oct(mode_of(root))}")
+    offenders = []
+    for dirpath, dirnames, filenames in os.walk(root):
+        if mode_of(dirpath) != 0o700:
+            offenders.append(f"dir {dirpath} {oct(mode_of(dirpath))}")
+        for name in filenames:
+            p = os.path.join(dirpath, name)
+            if os.path.islink(p):
+                continue
+            if mode_of(p) & 0o077:
+                offenders.append(f"file {p} {oct(mode_of(p))}")
+    check(f"#34 {label}: no group/other access inside the tree",
+          not offenders, "; ".join(offenders[:4]))
 
 
 def main() -> int:
@@ -214,6 +242,7 @@ def main() -> int:
                     "--backup-dir", backups], env=env)
         check("restore into a wiped data dir succeeds",
               "restored" in proc.stdout, proc.stdout[:200])
+        check_private_tree(data, "wipe + restore")
 
         server = start_server(tmp, env, port)
         admin = login_admin(port)
@@ -283,8 +312,9 @@ def main() -> int:
               "restored" in proc.stdout
               and os.path.exists(os.path.join(scratch, "okuninushi.db")),
               proc.stdout[:200])
+        check_private_tree(scratch, "restore --data-dir")
 
-        # #23 (measured): restore swaps the whole data directory, so
+        # Restore swaps the whole data directory, so
         # a repo folder the archive does not contain does NOT stay
         # behind — it is removed with the replaced tree (and kept in
         # the pre-restore snapshot). The summary must name it.
@@ -299,6 +329,7 @@ def main() -> int:
               proc.stdout[-400:])
         check("#23 the orphan repo folder is gone after restore",
               not os.path.exists(orphan))
+        check_private_tree(data, "restore over a populated dir")
 
         # --- omoikane-cli backup / restore -------------------------------------
         dbf = os.path.join(tmp, "single.db")

@@ -45,10 +45,23 @@
 //!                            may be trusted (e.g. "127.0.0.1" for a
 //!                            same-host ukihashi). Unset = forwarding
 //!                            headers are ignored (docs/security.md R-1)
+//!   OKUNINUSHI_TIMEZONE          site-wide default display time zone:
+//!                            a zone name such as
+//!                            "Asia/Tokyo" or a fixed offset such as
+//!                            "+09:00". Fixed offsets only (no DST).
+//!                            Unset = UTC. Users can override it on
+//!                            their settings screen.
 //!
 //! Subcommands:
 //!   okuninushi serve             run the server (default)
 //!   okuninushi create-admin <login> <password> [display name]
+//!   okuninushi create-runner <name> [--description <text>]
+//!                            [--project <key>]...
+//!                            register a CI runner and print a fresh
+//!                            runner token, once; each --project
+//!                            restricts the runner to that project
+//!                            (without any --project the runner
+//!                            may claim jobs from all projects)
 //!   okuninushi create-ai-user <login> [display name] [--project <key>]
 //!                            create an AI account (users.is_ai) and
 //!                            print a fresh API token for it, once;
@@ -57,7 +70,16 @@
 //!   okuninushi add-project-member <login> <project key> [role]
 //!                            add an existing user to a project
 //!                            (role: admin | developer | viewer,
-//!                              default developer)
+//!                            default developer)
+//!   okuninushi fill-standard-transitions
+//!                            add the standard status transitions
+//!                            any tracker is missing (the same
+//!                            operation as the workflow page's fill
+//!                            button).
+//!                            Only missing pairs are added —
+//!                            customised workflows are never
+//!                            rewritten — and the command is
+//!                            idempotent
 //!   okuninushi ssh-authorized-keys
 //!                            print authorized_keys lines for sshd's
 //!                            AuthorizedKeysCommand (Git over SSH;
@@ -102,12 +124,15 @@ mod users_admin;
 mod ssh;
 mod templates_web;
 mod themes;
+mod tz;
 mod futsunushi_totp;
 mod web;
 mod kotoshironushi_hooks;
 mod kotoshironushi_hooks_web;
 mod wiki_web;
+mod workflow_def;
 mod workflow_web;
+mod access_log;
 
 use kunitokotachi::router::RouteOpts;
 use kunitokotachi::{Handler, Request, Response, Router};
@@ -127,6 +152,9 @@ pub struct Config {
     /// Direct peers whose X-Forwarded-* headers are trusted
     /// (OKUNINUSHI_TRUSTED_PROXIES). Empty = never trust them.
     pub trusted_proxies: Vec<std::net::IpAddr>,
+    /// Site-wide default display time zone (OKUNINUSHI_TIMEZONE).
+    /// UTC when unset or invalid.
+    pub site_timezone: tz::Tz,
 }
 
 #[derive(Clone)]
@@ -142,6 +170,10 @@ pub struct AppState {
 
 impl AppState {
     fn new(config: Config) -> Result<AppState, String> {
+        // The site default display zone is process-wide so that
+        // rendering outside a request (background jobs) uses it
+        // too; per-request overrides are resolved by tz_layer.
+        tz::set_site_default(config.site_timezone.clone());
         i18n::init();
         let conn = db::open_db(&config.db_path).map_err(|e| e.to_string())?;
         Ok(AppState {
@@ -177,6 +209,20 @@ fn load_config() -> Config {
                 .collect()
         })
         .unwrap_or_default();
+    let site_timezone = match std::env::var("OKUNINUSHI_TIMEZONE") {
+        Ok(v) if !v.trim().is_empty() => match tz::parse(&v) {
+            Some(parsed) => parsed,
+            None => {
+                eprintln!(
+                    "okuninushi: ignoring invalid OKUNINUSHI_TIMEZONE '{v}' \
+                     (want a zone name such as Asia/Tokyo or an offset such as +09:00); \
+                     falling back to UTC"
+                );
+                tz::Tz::utc()
+            }
+        },
+        _ => tz::Tz::utc(),
+    };
     Config {
         bind: std::env::var("OKUNINUSHI_BIND").unwrap_or_else(|_| "127.0.0.1:3000".to_string()),
         repos_dir: data_dir.join("repos"),
@@ -187,6 +233,7 @@ fn load_config() -> Config {
             .map(|v| v != "0")
             .unwrap_or(true),
         trusted_proxies,
+        site_timezone,
     }
 }
 
@@ -249,6 +296,85 @@ fn csrf_cookie_layer(mut req: Request, next: Handler) -> kunitokotachi::router::
     })
 }
 
+/// Resolve the display time zone for one request: the
+/// session user's own setting when they have one, else
+/// the site default from the environment. Resolution reads the
+/// session cookie directly (not `current_user`) so it also works
+/// for handlers that resolve the user themselves; an absent or
+/// stale session simply falls back to the site default.
+fn resolve_request_tz(state: &AppState, headers: &kunitokotachi::Headers) -> tz::Tz {
+    let user_spec = (|| {
+        let raw = futsunushi::cookie_value(headers, futsunushi::SESSION_COOKIE)?;
+        let conn = state.db.lock().ok()?;
+        let uid = db::session_user_id(&conn, &futsunushi::sha256_hex(&raw))
+            .ok()??;
+        db::user_timezone(&conn, uid).ok()?
+    })();
+    match user_spec {
+        Some(spec) => tz::parse(&spec).unwrap_or_else(|| state.config.site_timezone.clone()),
+        None => state.config.site_timezone.clone(),
+    }
+}
+
+/// Middleware: run the rest of the chain inside the request's
+/// display-zone scope, so `web::fmt_ts` and the "today" helpers
+/// render in that zone without every handler threading a zone
+/// argument through (see tz.rs).
+fn tz_layer(
+    state: AppState,
+) -> impl Fn(Request, Handler) -> kunitokotachi::router::BoxFuture<Response> + Send + Sync {
+    move |req: Request, next: Handler| -> kunitokotachi::router::BoxFuture<Response> {
+        let tz = resolve_request_tz(&state, &req.headers);
+        Box::pin(async move { tz::with_tz(tz, next(req)).await })
+    }
+}
+
+/// Forced-password-change gate: a web session whose
+/// account is flagged in
+/// `user_password_flags` is redirected to the change form before
+/// any other web page is served. The gate deliberately applies
+/// ONLY to the browser surface:
+///   * `/api/...` (API tokens and Basic auth), the git transport
+///     (paths containing `.git/`) and SSH are never gated, so a
+///     migrated service / AI account keeps working with its
+///     initial password until a human signs in on the web;
+///   * the login / registration / TOTP pages, static assets,
+///     logout and the change form itself stay reachable, so the
+///     flagged user can always complete (or abandon) the change.
+fn password_change_gate_layer(
+    state: AppState,
+) -> impl Fn(Request, Handler) -> kunitokotachi::router::BoxFuture<Response> + Send + Sync {
+    move |req: Request, next: Handler| -> kunitokotachi::router::BoxFuture<Response> {
+        let state = state.clone();
+        Box::pin(async move {
+            let path = req.path.clone();
+            let exempt = path.starts_with("/api/")
+                || path.starts_with("/assets/")
+                || path.contains(".git/")
+                || matches!(
+                    path.as_str(),
+                    "/login"
+                        | "/login/totp"
+                        | "/register"
+                        | "/logout"
+                        | "/settings/password-required"
+                );
+            if !exempt {
+                if let Some(user) = futsunushi::current_user(&state, &req.headers) {
+                    let required = {
+                        let conn = state.db.lock().unwrap();
+                        db::password_change_required(&conn, user.id).unwrap_or(false)
+                    };
+                    if required {
+                        return Response::redirect("/settings/password-required");
+                    }
+                }
+            }
+            next(req).await
+        })
+    }
+}
+
 fn build_router(state: AppState) -> Router {
     const GIT_LIMIT: u64 = 512 * 1024 * 1024;
     let git_opts = RouteOpts {
@@ -260,6 +386,8 @@ fn build_router(state: AppState) -> Router {
         .middleware(kunitokotachi::middleware::access_log())
         .middleware(kunitokotachi::middleware::security_headers())
         .middleware(csrf_cookie_layer)
+        .middleware(tz_layer(state.clone()))
+        .middleware(password_change_gate_layer(state.clone()))
         // Git transport (Basic auth only, streamed bodies).
         .route("GET", "/:project/:repo/info/refs", git_opts, {
             let s = state.clone();
@@ -292,7 +420,7 @@ fn build_router(state: AppState) -> Router {
         })
         // Fetch the same issue by its per-project number
         // (the number the web UI shows), plus the global status /
-        // tracker master lists (#12).
+        // tracker master lists.
         .route("GET", "/api/v1/projects/:key/issues/:number", RouteOpts::default(), {
             let s = state.clone();
             move |req: Request| {
@@ -437,6 +565,20 @@ fn build_router(state: AppState) -> Router {
                 async move { hayatama_api::runner_job_artifact(s, req).await }
             }
         })
+        .route("GET", "/api/v1/ci/jobs/:id/artifacts", RouteOpts::default(), {
+            let s = state.clone();
+            move |req: Request| {
+                let s = s.clone();
+                async move { hayatama_api::runner_job_download_list(s, req).await }
+            }
+        })
+        .route("GET", "/api/v1/ci/jobs/:id/artifacts/:artifact_id", RouteOpts::default(), {
+            let s = state.clone();
+            move |req: Request| {
+                let s = s.clone();
+                async move { hayatama_api::runner_job_download_file(s, req).await }
+            }
+        })
         .route("GET", "/api/v1/ci/pending", RouteOpts::default(), {
             let s = state.clone();
             move |req: Request| {
@@ -502,7 +644,12 @@ fn build_router(state: AppState) -> Router {
         .post("/projects", h(&state, web::create_project))
         .get("/settings", h(&state, web::settings_page))
         .post("/settings/language", h(&state, web::set_language_submit))
+        .post("/settings/timezone", h(&state, web::set_timezone_submit))
         .post("/settings/password", h(&state, web::change_password))
+        // Forced password change: the only web page a flagged
+        // account can use besides logout.
+        .get("/settings/password-required", h(&state, web::password_required_page))
+        .post("/settings/password-required", h(&state, web::password_required_submit))
         // Two-factor authentication: enrollment,
         // confirmation (issues the one-time recovery codes) and
         // disable, all owner-only.
@@ -553,6 +700,8 @@ fn build_router(state: AppState) -> Router {
         // Site administration: SMTP settings for the optional mail
         // notifications.
         .post("/admin/site/smtp", h(&state, site_admin::admin_smtp_submit))
+        // Site administration: forced password change switch.
+        .post("/admin/site/password-change", h(&state, site_admin::admin_password_change_submit))
         // Site administration: default webhooks, copied
         // into every new project.
         .get("/admin/webhooks", h(&state, kotoshironushi_hooks_web::admin_webhooks_page))
@@ -644,6 +793,7 @@ fn build_router(state: AppState) -> Router {
         .post("/:key/workflow/trackers/:id", h(&state, workflow_web::tracker_update))
         .post("/:key/workflow/trackers/:id/delete", h(&state, workflow_web::tracker_delete))
         .post("/:key/workflow/trackers/:id/transitions", h(&state, workflow_web::transitions_update))
+        .post("/:key/workflow/fill-transitions", h(&state, workflow_web::transitions_fill))
         .post("/:key/workflow/statuses", h(&state, workflow_web::status_create))
         .post("/:key/workflow/statuses/:id", h(&state, workflow_web::status_update))
         .post("/:key/workflow/statuses/:id/delete", h(&state, workflow_web::status_delete))
@@ -658,6 +808,7 @@ fn build_router(state: AppState) -> Router {
         .post("/:key/settings/templates/:id/delete", h(&state, templates_web::project_template_delete))
         // Branches + pull requests.
         .get("/:key/:repo/branches", h(&state, pulls_web::branches_page))
+        .get("/:key/:repo/tags", h(&state, pulls_web::tags_page))
         .get("/:key/:repo/pulls", h(&state, pulls_web::pulls_list_page))
         .get("/:key/:repo/pulls/new", h(&state, pulls_web::pulls_new_page))
         .post("/:key/:repo/pulls", h(&state, pulls_web::pulls_create_submit))
@@ -832,7 +983,10 @@ fn create_admin_cli(args: &[String]) -> Result<(), String> {
     if db::user_by_login(&conn, login).map_err(|e| e.to_string())?.is_some() {
         return Err(format!("user '{login}' already exists"));
     }
-    db::create_user(&conn, &login, &display, &hash, true).map_err(|e| e.to_string())?;
+    let uid = db::create_user(&conn, &login, &display, &hash, true).map_err(|e| e.to_string())?;
+    // Honour the forced-password-change site setting
+    // for CLI-created accounts too.
+    let _ = db::flag_password_change_if_enforced(&conn, uid, false);
     println!("okuninushi: created admin user '{login}'");
     Ok(())
 }
@@ -925,6 +1079,104 @@ fn create_ai_user_cli(args: &[String]) -> Result<(), String> {
     Ok(())
 }
 
+/// Register a CI runner from the CLI — the operator-side
+/// counterpart of the /admin/runners form, so the installer can
+/// register the runner it just placed without a browser session.
+/// The raw token is printed exactly once, like the web UI. Every
+/// `--project <key>` restricts the runner to that project;
+/// all keys are resolved before anything is created, so a bad
+/// key fails the whole command. `created_by` is the first active
+/// site admin (the account the installer bootstraps); when no admin
+/// exists the command fails instead of recording a bogus creator.
+fn create_runner_cli(args: &[String]) -> Result<(), String> {
+    let mut positional: Vec<String> = Vec::new();
+    let mut description = String::new();
+    let mut project_keys: Vec<String> = Vec::new();
+    let mut it = args.iter();
+    while let Some(a) = it.next() {
+        match a.as_str() {
+            "--project" => {
+                let key = it
+                    .next()
+                    .ok_or_else(|| "usage: --project requires a project key".to_string())?;
+                project_keys.push(key.clone());
+            }
+            "--description" => {
+                let text = it
+                    .next()
+                    .ok_or_else(|| "usage: --description requires a text".to_string())?;
+                description = text.clone();
+            }
+            _ => positional.push(a.clone()),
+        }
+    }
+    if positional.len() != 1 {
+        return Err(
+            "usage: okuninushi create-runner <name> [--description <text>] [--project <key>]..."
+                .to_string(),
+        );
+    }
+    let name = &positional[0];
+    if name.is_empty() || name.chars().count() > 64 {
+        return Err("runner name must be 1..=64 characters".to_string());
+    }
+    if description.chars().count() > 200 {
+        return Err("runner description must be at most 200 characters".to_string());
+    }
+    let config = load_config();
+    let state = AppState::new(config)?;
+    let conn = state.db.lock().unwrap();
+    if db::list_hayatamas(&conn)
+        .map_err(|e| e.to_string())?
+        .iter()
+        .any(|r| r.name == *name)
+    {
+        return Err(format!("runner '{name}' already exists"));
+    }
+    let mut project_ids: Vec<i64> = Vec::new();
+    for key in &project_keys {
+        let project = db::project_by_key(&conn, key)
+            .map_err(|e| e.to_string())?
+            .ok_or_else(|| format!("project '{key}' not found"))?;
+        if !project_ids.contains(&project.id) {
+            project_ids.push(project.id);
+        }
+    }
+    let created_by = db::list_users(&conn)
+        .map_err(|e| e.to_string())?
+        .into_iter()
+        .find(|u| u.is_admin && db::user_is_active(&conn, u.id).unwrap_or(false))
+        .map(|u| u.id)
+        .ok_or_else(|| "no active site admin exists; create one first".to_string())?;
+    let raw = format!("okuninushi-ci_{}", futsunushi::random_token());
+    let runner_id = db::create_hayatama(
+        &conn,
+        name,
+        &description,
+        &futsunushi::sha256_hex(&raw),
+        created_by,
+    )
+    .map_err(|e| e.to_string())?;
+    if !project_ids.is_empty() {
+        db::set_hayatama_project_scope(&conn, runner_id, &project_ids)
+            .map_err(|e| e.to_string())?;
+    }
+    println!("okuninushi: created CI runner '{name}' (id {runner_id})");
+    if project_ids.is_empty() {
+        println!(
+            "okuninushi: runner '{name}' is not restricted to any project (it may claim jobs from all projects)"
+        );
+    } else {
+        println!(
+            "okuninushi: runner '{name}' is restricted to project(s): {}",
+            project_keys.join(", ")
+        );
+    }
+    println!("Runner token (shown once — store it in the runner token file):");
+    println!("{raw}");
+    Ok(())
+}
+
 /// Add an existing user (AI or human) to a project from the CLI
 /// — the operator-side counterpart of
 /// the project settings member form, for the case where the AI
@@ -947,6 +1199,34 @@ fn add_project_member_cli(args: &[String]) -> Result<(), String> {
         .map_err(|e| e.to_string())?
         .ok_or_else(|| format!("user '{login}' not found"))?;
     add_member_by_key(&conn, user.id, login, project_key, role)
+}
+
+/// Fill missing standard status transitions for every tracker
+/// — the CLI counterpart of
+/// the workflow page's fill button, for operators who fix a
+/// migrated instance without opening the web UI. Prints one line
+/// per tracker with the number of transitions added, so the
+/// result (which trackers were repaired, and by how much) is
+/// visible at a glance. Safe to re-run: a complete tracker
+/// reports 0.
+fn fill_standard_transitions_cli() -> Result<(), String> {
+    let config = load_config();
+    let state = AppState::new(config)?;
+    let conn = state.db.lock().unwrap();
+    let results = db::fill_standard_transitions(&conn).map_err(|e| e.to_string())?;
+    let mut total = 0usize;
+    for (tracker, added) in &results {
+        total += added;
+        let now = db::list_transitions(&conn, tracker.id)
+            .map(|v| v.len())
+            .unwrap_or(0);
+        println!(
+            "okuninushi: tracker '{}' (id {}): added {} transition(s), now {}",
+            tracker.name, tracker.id, added, now
+        );
+    }
+    println!("okuninushi: fill complete: {total} transition(s) added");
+    Ok(())
 }
 
 /// Print the authorized_keys content for sshd's AuthorizedKeysCommand
@@ -979,7 +1259,9 @@ async fn main() {
     let result = match args.first().map(|s| s.as_str()) {
         Some("create-admin") => create_admin_cli(&args[1..]),
         Some("create-ai-user") => create_ai_user_cli(&args[1..]),
+        Some("create-runner") => create_runner_cli(&args[1..]),
         Some("add-project-member") => add_project_member_cli(&args[1..]),
+        Some("fill-standard-transitions") => fill_standard_transitions_cli(),
         Some("ssh-authorized-keys") => ssh_authorized_keys_cli(),
         Some("ssh-shell") => std::process::exit(ssh_shell_cli(&args[1..])),
         Some("backup") => ukemochi::run_cli(&args[1..], &load_config()),

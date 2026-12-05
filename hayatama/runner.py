@@ -110,6 +110,35 @@ class Config:
                 raise SystemExit(f"cannot read token_file {token_path}: {e}")
         self.token = token or data.get("token", "")
         self.shell = parse_shell(data.get("shell"))
+        # `prelude`: a snippet prepended to every script
+        # invocation. The same shell process runs the prelude and
+        # then the script, so variables, functions and shell
+        # settings defined by the prelude are visible to the script
+        # (on Windows wrappers this replaces hand-rolled setup such
+        # as the UTF-8 code page or $ErrorActionPreference). It
+        # applies to `script:` and `after_script:`, to block
+        # scalars (one invocation) and to plain per-line lists
+        # alike, because it is woven into each invocation's command
+        # string. Default "" = no prelude, behaviour unchanged.
+        prelude = data.get("prelude", "")
+        if not isinstance(prelude, str):
+            raise SystemExit("invalid 'prelude' in runner config (a string)")
+        self.prelude = prelude
+        # `pass_env`: names of environment variables inherited
+        # from the runner process into job children. The default
+        # stays the historical minimal environment (PATH/HOME/LANG/
+        # TERM plus platform extras and the job spec's env) —
+        # nothing else is inherited unless the operator lists it
+        # here. A listed name that is unset in the runner process
+        # is simply absent for the job.
+        pass_env = data.get("pass_env", [])
+        if not isinstance(pass_env, list) or not all(
+            isinstance(v, str) and v and "=" not in v for v in pass_env
+        ):
+            raise SystemExit(
+                "invalid 'pass_env' in runner config (a list of variable names)"
+            )
+        self.pass_env = list(pass_env)
         self.name = data.get("name", "runner")
         self.work_dir = data.get("work_dir") or os.path.join(
             os.path.expanduser("~"), "hayatama-work"
@@ -183,6 +212,27 @@ class Api:
         except urllib.error.HTTPError as e:
             e.read()
             return e.code
+
+    def list_downloads(self, job_id: int):
+        """Artifacts of this pipeline available to this job (the
+        ones produced by the jobs named in its `downloads:`).
+        Returns (HTTP status, parsed body)."""
+        return self.request("GET", f"/api/v1/ci/jobs/{job_id}/artifacts")
+
+    def download_artifact(self, job_id: int, artifact_id: int):
+        """One artifact's raw bytes. Returns (HTTP status, bytes)."""
+        url = self.base + f"/api/v1/ci/jobs/{job_id}/artifacts/{artifact_id}"
+        req = urllib.request.Request(
+            url,
+            headers={"Authorization": f"Bearer {self.token}"},
+            method="GET",
+        )
+        try:
+            with urllib.request.urlopen(req, timeout=120) as resp:
+                return resp.status, resp.read()
+        except urllib.error.HTTPError as e:
+            e.read()
+            return e.code, b""
 
     def send_log(self, job_id: int, text: str) -> bool:
         """Returns True when the server asks to cancel the job."""
@@ -413,10 +463,21 @@ class JobRun:
         entry may itself contain newlines (a block-scalar script):
         it still goes to ONE shell invocation, so variables set on
         its first line survive to the last — unlike separate list
-        entries, which each run in their own shell process."""
+        entries, which each run in their own shell process.
+
+        The configured `prelude` is woven into the SAME
+        invocation, ahead of the entry: prelude and script share
+        one shell process, so what the prelude defines (variables,
+        functions, shell settings) is visible to the script. This
+        holds for block scalars and per-line entries alike; the
+        log shows the entry as written in the pipeline file, not
+        the woven command."""
+        command = line
+        if self.cfg.prelude:
+            command = self.cfg.prelude.rstrip("\n") + "\n" + line
         self.feed(f"$ {line}\n")
         self.flush()
-        return self.run_command(cmd_env, self.cfg.shell + [line], self.workdir)
+        return self.run_command(cmd_env, self.cfg.shell + [command], self.workdir)
 
     def upload_artifacts(self, arts: dict) -> None:
         import glob as glob_mod
@@ -452,7 +513,80 @@ class JobRun:
             self.feed("== no files matched the artifact paths ==\n")
         self.flush()
 
-    def execute(self) -> tuple[str, int]:
+    def download_artifacts(self, names: list[str]) -> bool:
+        """Expand the artifacts of the jobs named in `downloads:`
+        into this job's workspace. Returns False when
+        any named job has no artifacts available — never uploaded
+        or already expired — in which case the caller fails the
+        job before its script runs: building on silently missing
+        inputs would produce wrong results with a green check.
+        Artifact names are server-validated relative paths; the
+        runner re-checks them before writing, defence in depth."""
+        try:
+            status, data = self.api.list_downloads(self.job_id)
+        except Exception as e:
+            self.feed(f"== artifact download failed: {e} ==\n")
+            self.flush()
+            return False
+        if status != 200:
+            self.feed(
+                f"== artifact download failed: list request HTTP {status} ==\n"
+            )
+            self.flush()
+            return False
+        artifacts = data.get("artifacts") or []
+        present = {a.get("job_name") for a in artifacts}
+        missing = [n for n in names if n not in present]
+        if missing:
+            for n in missing:
+                self.feed(
+                    f"== artifact download failed: no artifacts available "
+                    f"from job '{n}' (not uploaded or expired) ==\n"
+                )
+            self.flush()
+            return False
+        for a in artifacts:
+            rel = str(a.get("name") or "")
+            parts = rel.split("/")
+            if (
+                not rel
+                or rel.startswith("/")
+                or "\\" in rel
+                or any(p in ("", ".", "..") for p in parts)
+            ):
+                self.feed(f"== artifact download skipped (bad path): {rel} ==\n")
+                continue
+            status, blob = self.api.download_artifact(
+                self.job_id, int(a.get("id") or 0)
+            )
+            if status != 200:
+                self.feed(
+                    f"== artifact download failed: {rel} "
+                    f"from job '{a.get('job_name')}' (HTTP {status}) ==\n"
+                )
+                self.flush()
+                return False
+            dest = os.path.join(self.workdir, *parts)
+            os.makedirs(os.path.dirname(dest), exist_ok=True)
+            with open(dest, "wb") as fh:
+                fh.write(blob)
+            self.feed(
+                f"== artifact downloaded from job '{a.get('job_name')}': "
+                f"{rel} ({len(blob)} bytes) ==\n"
+            )
+        self.flush()
+        return True
+
+    def job_env(self) -> dict:
+        """The environment for checkout and script children.
+
+        Minimal by default: PATH/HOME/LANG/TERM (plus the Windows
+        essentials on Windows) and the job spec's own env. The
+        `pass_env` config additionally inherits the named
+        variables from the runner process — and only those; with
+        no `pass_env` configured the behaviour is exactly the
+        historical one. The spec's env wins over inherited values
+        on a name clash, since it is the more specific source."""
         spec = self.spec
         env = {
             "PATH": os.environ.get("PATH", "/usr/local/bin:/usr/bin:/bin"),
@@ -472,7 +606,15 @@ class JobRun:
             for key in ("PATHEXT", "TEMP", "TMP", "USERPROFILE"):
                 if key in os.environ:
                     env[key] = os.environ[key]
+        for key in self.cfg.pass_env:
+            if key in os.environ:
+                env[key] = os.environ[key]
         env.update({k: str(v) for k, v in (spec.get("env") or {}).items()})
+        return env
+
+    def execute(self) -> tuple[str, int]:
+        spec = self.spec
+        env = self.job_env()
         self.feed(
             f"== Okuninushi CI: pipeline #{spec['pipeline_number']} "
             f"job {spec['job_name']} on runner {self.cfg.name} ==\n"
@@ -483,6 +625,17 @@ class JobRun:
             if self.cancel_requested.is_set():
                 return "canceled", -1
             return "failed", rc
+        # Artifact downloads: the artifacts of the jobs
+        # named in `downloads:` are expanded into the fresh checkout
+        # before the script runs. A named job with nothing available
+        # fails the job here (see download_artifacts).
+        downloads = spec.get("downloads") or []
+        if downloads:
+            if not self.download_artifacts(downloads):
+                self.flush()
+                if self.cancel_requested.is_set():
+                    return "canceled", -1
+                return "failed", 1
         status, exit_code = "success", 0
         for line in spec["script"]:
             rc = self.run_shell(env, line)

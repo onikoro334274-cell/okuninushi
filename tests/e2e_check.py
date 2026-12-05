@@ -262,6 +262,61 @@ def main() -> int:
         status, _, body = admin.get("/demo/app/branches")
         check("branch list shows main", status == 200 and "main" in body)
 
+        # --- tags: list page, switcher, ?ref= tree/blob --
+        git(["tag", "v1.0"], cwd=clone)
+        proc = git(["push", "origin", "v1.0"], cwd=clone, check_rc=False)
+        check("git push of a tag", proc.returncode == 0,
+              proc.stderr.strip()[:200])
+        with open(os.path.join(clone, "CHANGES.md"), "w") as fh:
+            fh.write("changes after v1.0\n")
+        git(["add", "."], cwd=clone)
+        git(["commit", "-m", "post-tag change"], cwd=clone)
+        proc = git(["push", "origin", "main"], cwd=clone, check_rc=False)
+        check("git push after tagging", proc.returncode == 0,
+              proc.stderr.strip()[:200])
+        status, _, body = admin.get("/demo/app/tags")
+        check("tag list page shows v1.0",
+              status == 200 and "v1.0" in body, f"status={status}")
+        status, _, body = admin.get("/demo/app")
+        check("repo header links the tag list when tags exist",
+              status == 200 and 'href="/demo/app/tags"' in body)
+        check("ref switcher offers the tag in its own group",
+              '<optgroup label="タグ">' in body
+              and '<option value="v1.0">v1.0</option>' in body)
+        status, _, body = admin.get("/demo/app/tree?ref=v1.0")
+        check("tree at the tag ref shows the tagged tree",
+              status == 200 and "README.md" in body
+              and "CHANGES.md" not in body, f"status={status}")
+        status, _, body = admin.get("/demo/app/tree?ref=main")
+        check("tree at the branch ref shows the newer file",
+              status == 200 and "CHANGES.md" in body)
+        status, _, body = admin.get("/demo/app?ref=v1.0")
+        check("repo home honours ?ref= (tag tree, not the branch)",
+              status == 200 and "README.md" in body
+              and "CHANGES.md" not in body, f"status={status}")
+        status, _, body = admin.get("/demo/app/blob?ref=v1.0&path=README.md")
+        check("blob at the tag ref renders the file",
+              status == 200 and "# app" in body, f"status={status}")
+        # A repository without tags shows no tag UI at all.
+        status, _, _ = admin.post("/demo/repos", admin.form(name="plain"))
+        assert status == 303, f"create plain repo: {status}"
+        plain_url = f"http://admin:{admin_token}@127.0.0.1:{port}/demo/plain.git"
+        git(["clone", plain_url, "plain-clone"], cwd=work)
+        plain = os.path.join(work, "plain-clone")
+        git(["config", "user.email", "a@example.com"], cwd=plain)
+        git(["config", "user.name", "Admin"], cwd=plain)
+        with open(os.path.join(plain, "PLAIN.md"), "w") as fh:
+            fh.write("plain repo\n")
+        git(["add", "."], cwd=plain)
+        git(["commit", "-m", "plain initial"], cwd=plain)
+        git(["branch", "-M", "main"], cwd=plain)
+        proc = git(["push", "origin", "main"], cwd=plain, check_rc=False)
+        assert proc.returncode == 0, proc.stderr.strip()[:200]
+        status, _, body = admin.get("/demo/plain")
+        check("tagless repo shows no tag link and no tag group",
+              status == 200 and 'href="/demo/plain/tags"' not in body
+              and "<optgroup" not in body, f"status={status}")
+
         # --- Japanese / space-containing file names -----------
         # Plain `git ls-tree` C-style quotes non-ASCII names
         # ("SuperCard\350\250\255..."); the web UI must show the raw

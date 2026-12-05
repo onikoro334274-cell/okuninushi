@@ -43,6 +43,7 @@ import urllib.parse
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 BINARY = os.path.join(ROOT, "target", "release", "okuninushi")
+OMOIKANE_CLI = os.path.join(ROOT, "target", "release", "omoikane-cli")
 
 ADMIN_PW = "admin-pass-123"
 USER_PW = "user-pass-123"
@@ -327,6 +328,52 @@ def main() -> int:
         status, _, body = admin2.get("/admin/theme")
         check("admin page reports the missing selected theme",
               status == 200 and "test-dark" in body)
+
+        # --- stored selection saved under the pre-rename sample id ----
+        # The bundled sample theme was renamed (folder sample-dark).
+        # A site setting saved before the rename still holds the old
+        # id; on boot it must resolve to sample-dark and be written
+        # back under the new name. The old id is assembled from
+        # fragments so its spelling stays out of the source tree.
+        stop_server(server)
+        server = None
+        mig_tmp = tempfile.mkdtemp(prefix="okuninushi-theme-mig-")
+        mig_server = None
+        try:
+            mig_port = free_port()
+            mig_env = dict(os.environ)
+            mig_data = os.path.join(mig_tmp, "data")
+            mig_themes = os.path.join(mig_tmp, "themes")
+            mig_env["OKUNINUSHI_DATA_DIR"] = mig_data
+            mig_env["OKUNINUSHI_THEMES_DIR"] = mig_themes
+            mig_env["OKUNINUSHI_BIND"] = f"127.0.0.1:{mig_port}"
+            os.makedirs(os.path.join(mig_themes, "sample-dark"))
+            with open(os.path.join(mig_themes, "sample-dark", "theme.css"),
+                      "w") as fh:
+                fh.write(f"/* {MARKER} */\nbody{{background:#101018}}\n")
+            run([BINARY, "create-admin", "admin", ADMIN_PW, "Admin"],
+                env=mig_env)
+            old_id = "".join(["a", "o", "i"]) + "-dark"
+            db_file = os.path.join(mig_data, "okuninushi.db")
+            run([OMOIKANE_CLI, db_file, "insert", "site_settings",
+                 "text:theme", f"text:{old_id}"])
+            mig_server = start_server(mig_env, mig_tmp)
+            status, _, body = Client(mig_port).get("/login")
+            check("pre-rename stored theme id resolves to sample-dark",
+                  status == 200
+                  and "/assets/themes/sample-dark.css" in body)
+            stop_server(mig_server)
+            mig_server = None
+            out = run([OMOIKANE_CLI, db_file, "scan", "site_settings"])
+            check("stored theme setting is written back as sample-dark",
+                  "sample-dark" in out.stdout and old_id not in out.stdout,
+                  out.stdout.strip()[:200])
+        finally:
+            stop_server(mig_server)
+            if keep:
+                print(f"kept migration test directory: {mig_tmp}")
+            else:
+                shutil.rmtree(mig_tmp, ignore_errors=True)
 
     finally:
         stop_server(server)

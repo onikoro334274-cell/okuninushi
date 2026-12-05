@@ -71,6 +71,18 @@ Okuninushi の信頼境界、認証・認可モデル、想定脅威と対策、
 - チェックは画面・REST API・git転送のすべてでサーバー側で行う。非メンバーに対しては
   プロジェクトの存在自体を隠す（404）。書き込み系はハンドラ冒頭でロールを確認し、
   画面にフォームを出さないことは認可の代わりにしない。
+- **404 の理由はサーバーログにだけ残す**（構造化ログ）：
+  応答文は「存在しない」と「メンバーでない」を区別しないまま変えない。一方、
+  プロジェクトが実在して非メンバーだった場合は、画面・API・git の全経路で
+  サーバーログに構造化した1行を残す：
+  `okuninushi: access_denied surface=<web|api|git> reason=not_member user_login=<login> user_id=<id> project_key=<key> project_id=<id> remedy="okuninushi add-project-member <login> <key>"`
+  運用者は `grep 'access_denied' <ログ>` や `grep 'project_key=demo' <ログ>` で
+  理由と対処を確認できる。実在しないプロジェクトへのアクセスは記録しない
+  （探索ノイズをメンバーシップの問題と混ぜないため）。管理画面への集約は
+  行っていない：既存の監査表示は用途別の保存（リポジトリ保守ログ、プラグイン
+  監査）しか無く、汎用のアクセスログ保存が無いため、この1件のために新規の
+  永続テーブルを足すより、構造化ログで同じ項目（経路・ユーザー・
+  プロジェクト・対処）を出す形にした。
 - 工数エントリの編集・削除は「本人のエントリ」または「プロジェクト admin」のみ。
 
 ### 2.3 AIアカウントと設定ゲート
@@ -121,6 +133,7 @@ Okuninushi の信頼境界、認証・認可モデル、想定脅威と対策、
 | T-9 | プラグインイベントへの秘密情報の混入 | イベントJSONの構造自体に認証情報を含めない（§2.4）。自動テストで、実イベントにパスワード・APIトークン・ハッシュ断片が含まれないことを確認する | `plugins.rs`（イベント構築）、`tests/security_check.py` §10 | ○ |
 | T-10 | AIアカウントによる設定ゲート迂回 | AIも人間と同じ認可を受けたうえで、プロジェクト設定2点（§2.3）が Web / REST API / git転送の全経路で効く。push先ブランチの判定は git 起動前の pkt-line 先読みで行い、解析不能な場合は fail-closed で拒否する | `pulls_web.rs`、`api.rs`、`git_http.rs`（service_rpc） | ○ |
 | T-11 | セキュリティヘッダ欠落・Cookie属性の不備 | 全応答に `X-Frame-Options: DENY`、`X-Content-Type-Options: nosniff`、CSP を付与する（kunitokotachi のミドルウェア。ukihashi も不足分を補う）。セッションCookie は `HttpOnly; SameSite=Lax` | `kunitokotachi/src/middleware.rs`、`ukihashi/src/main.rs`、`web.rs` login_submit | ○ |
+| T-16 | ログアウト後の「戻る」で認証済み画面が復元表示される | HTML 応答に `Cache-Control: no-store` を中央（kunitokotachi のセキュリティヘッダ・ミドルウェア）で付与し、ブラウザの履歴キャッシュ（bfcache）から認証済みページが復元されないようにする。対象は HTML のみ（ログイン画面等の未認証 HTML も含む＝再取得で困らない範囲）。静的アセット・API・git 転送・ダウンロードには付けない。サーバー側のセッション削除と Cookie 消去は従来どおり | `kunitokotachi/src/middleware.rs`、`tests/security_check.py` §17 | ○ |
 | T-12 | ログイン総当たり | Webログインは IP単位のレート制限（15分間に10回失敗でブロック、成功でリセット）。制限中は正しいパスワードでも 429 を返す。git転送／REST API の Basic 認証も（IP, ログインID）単位で制限する（15分間に20回失敗、検証前に判定。§5 R-2）。プロキシ配下では信頼設定に基づき実IPで数える（§5 R-1） | `auth.rs` LoginLimiter / auth_limiter、`web.rs` login_submit、`git_http.rs` authenticate、`api.rs` api_user | ○ |
 | T-13 | プラグインHTTP配信を踏み台にしたSSRF | 宛先はマニフェストのみが情報源。ホスト名を解決し、リンクローカル（169.254.0.0/16、fe80::/10）が1つでも含まれれば配信を拒否する。接続先は解決済みアドレスで、再解決しない | `plugins.rs` is_link_local / deliver_http | ― |
 | T-14 | 巨大リクエスト・配信暴走によるリソース枯渇 | ルート別のボディ上限（通常2MiB、Wiki添付12MiB、git転送512MiB）。ukihashi の IP単位レート制限（既定600回/分）とボディ上限（既定512MB）。プラグイン配信は10秒タイムアウト・同時4件・出力取込64KB上限 | `okuninushi/src/main.rs` の RouteOpts、`kunitokotachi/src/router.rs`、`ukihashi/src/main.rs`、`plugins.rs` | ― |

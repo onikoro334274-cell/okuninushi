@@ -88,10 +88,12 @@ pub fn valid_date(s: &str) -> bool {
     (1..=12).contains(&m) && d >= 1 && d <= days_in_month(y, m)
 }
 
-/// (year, month, day) of a Unix timestamp in UTC
+/// (year, month, day) of a Unix timestamp in the current
+/// display time zone
 /// (Howard Hinnant's civil-from-days algorithm).
 fn civil_from_unix(ts: i64) -> (i64, i64, i64) {
-    let z = ts.div_euclid(86_400) + 719_468;
+    let shifted = crate::tz::current_tz().shift(ts);
+    let z = shifted.div_euclid(86_400) + 719_468;
     let era = z.div_euclid(146_097);
     let doe = z.rem_euclid(146_097);
     let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
@@ -103,6 +105,9 @@ fn civil_from_unix(ts: i64) -> (i64, i64, i64) {
     (if m <= 2 { y + 1 } else { y }, m, d)
 }
 
+/// The current year in the display time zone: around New Year
+/// this is the viewer's year, not the UTC year, so the admin
+/// page opens on the year the viewer is actually in.
 fn current_year() -> i64 {
     civil_from_unix(db::now_unix()).0
 }

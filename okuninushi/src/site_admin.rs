@@ -105,13 +105,35 @@ fn render_page(state: &AppState, user: &db::User, csrf: &str, error: Option<&str
         i18n::t(lang, "admin.site.smtp.note"),
         i18n::t(lang, "common.save")
     );
+    // Forced password change: while on,
+    // accounts created afterwards (admin UI / CLI / migration
+    // import) must replace their initial password at first web
+    // login. Existing accounts are not retroactively flagged.
+    let pwc_on = {
+        let conn = state.db.lock().unwrap();
+        db::force_password_change_enabled(&conn).unwrap_or(false)
+    };
+    let pwc_checked = if pwc_on { " checked" } else { "" };
+    let pwc_form = format!(
+        "<form method=\"post\" action=\"/admin/site/password-change\">{}\
+         <fieldset><legend>{}</legend>\
+         <p><label><input type=\"checkbox\" name=\"force_password_change\" value=\"1\"{}> {}</label></p>\
+         <p>{}</p></fieldset>\
+         <p><button type=\"submit\" class=\"btn-primary\">{}</button></p></form>",
+        web::csrf_field(csrf),
+        i18n::t(lang, "admin.site.password_change.legend"),
+        pwc_checked,
+        i18n::t(lang, "admin.site.password_change.label"),
+        i18n::t(lang, "admin.site.password_change.note"),
+        i18n::t(lang, "common.save")
+    );
     let body = format!(
         "{}<h1>{}</h1>{}{}\
          <form method=\"post\" action=\"/admin/site\">{}\
          <fieldset><legend>{}</legend>\
          <p><label><input type=\"checkbox\" name=\"registration_open\" value=\"1\"{}> {}</label></p>\
          <p>{}</p></fieldset>\
-         <p><button type=\"submit\" class=\"btn-primary\">{}</button></p></form>{}",
+         <p><button type=\"submit\" class=\"btn-primary\">{}</button></p></form>{}{}",
         crumbs,
         i18n::t(lang, "admin.site.title"),
         env_note,
@@ -122,6 +144,7 @@ fn render_page(state: &AppState, user: &db::User, csrf: &str, error: Option<&str
         i18n::t(lang, "admin.site.registration.label"),
         i18n::t(lang, "admin.site.registration.note"),
         i18n::t(lang, "common.save"),
+        pwc_form,
         smtp_form
     );
     let title = i18n::t(lang, "admin.site.title");
@@ -160,6 +183,35 @@ pub async fn admin_site_submit(state: AppState, req: Request) -> Response {
             &conn,
             "registration_open",
             Some(if open { "1" } else { "0" }),
+        );
+    }
+    web::redirect("/admin/site")
+}
+
+/// Save the forced-password-change switch. Turning it on
+/// flags only accounts created from then on; turning it off
+/// stops new flagging. Accounts already
+/// flagged stay flagged until they complete the change — the
+/// flag is per-account state, not a live view of this switch.
+pub async fn admin_password_change_submit(state: AppState, req: Request) -> Response {
+    let user = match web::require_user(&state, &req.headers) {
+        Ok(u) => u,
+        Err(r) => return r,
+    };
+    if !user.is_admin {
+        return web::forbidden();
+    }
+    let form = req.form();
+    if !futsunushi::csrf_valid(&req.headers, &web::field(&form, "csrf_token")) {
+        return web::forbidden();
+    }
+    let on = web::field(&form, "force_password_change") == "1";
+    {
+        let conn = state.db.lock().unwrap();
+        let _ = db::set_site_setting(
+            &conn,
+            "force_password_change",
+            Some(if on { "1" } else { "0" }),
         );
     }
     web::redirect("/admin/site")

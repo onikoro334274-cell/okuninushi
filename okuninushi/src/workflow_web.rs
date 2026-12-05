@@ -66,6 +66,9 @@ pub(crate) struct WfState {
     status_closed: bool,
     edit_tracker: Option<(i64, String, String)>,
     edit_status: Option<(i64, String, String, bool)>,
+    /// One-line outcome of the standard-transition fill operation,
+    /// shown above the matrices.
+    notice: Option<String>,
 }
 
 pub async fn workflow_page(state: AppState, req: Request) -> Response {
@@ -256,6 +259,22 @@ pub(crate) fn workflow_page_inner(
         )
     };
 
+    // ----- standard-transition fill -----
+    let notice_html = match &wf.notice {
+        Some(text) => format!("<p class=\"notice\" role=\"status\">{}</p>", esc(text)),
+        None => String::new(),
+    };
+    let fill_section = format!(
+        "<h2>{}</h2><p>{}</p>\
+         <form method=\"post\" action=\"/{}/workflow/fill-transitions\">{}\
+         <p><button type=\"submit\">{}</button></p></form>",
+        i18n::t(lang, "workflow.fill.title"),
+        i18n::t(lang, "workflow.fill.note"),
+        esc(&ctx.key),
+        csrf_field(&csrf),
+        i18n::t(lang, "workflow.fill.button")
+    );
+
     let crumbs = crate::web::project_crumbs(
         lang,
         &ctx.project,
@@ -281,7 +300,7 @@ pub(crate) fn workflow_page_inner(
          <label><input type=\"checkbox\" name=\"is_closed\"{}> {}</label> \
          <button type=\"submit\">{}</button></p></form>\
          <p>{}</p>\
-         <h2>{}</h2>{}{templates}",
+         <h2>{}</h2>{}{}{fill}{templates}",
         crumbs,
         tabs,
         i18n::t(lang, "workflow.title"),
@@ -308,6 +327,8 @@ pub(crate) fn workflow_page_inner(
         i18n::t(lang, "workflow.rename_warning"),
         i18n::t(lang, "workflow.transitions"),
         matrices,
+        notice_html,
+        fill = fill_section,
         templates = templates_section
     );
     let title = i18n::t(lang, "workflow.title");
@@ -585,4 +606,45 @@ pub async fn transitions_update(state: AppState, req: Request) -> Response {
     }
     let _ = db::set_transitions(&conn, tracker_id, &pairs);
     back(&ctx.key)
+}
+
+/// Fill the standard transitions every tracker is missing.
+/// Only missing pairs are
+/// added — existing transitions, standard or hand-adjusted, are
+/// never rewritten — and the re-rendered page reports, per
+/// tracker, how many were added, so the operator sees exactly
+/// what changed. Idempotent: a second run adds nothing.
+pub async fn transitions_fill(state: AppState, req: Request) -> Response {
+    let ctx = match admin_ctx(&state, &req) {
+        Ok(c) => c,
+        Err(r) => return r,
+    };
+    if check_csrf(&req).is_err() {
+        return forbidden();
+    }
+    let lang = ctx.user.locale.clone();
+    let results = {
+        let conn = state.db.lock().unwrap();
+        db::fill_standard_transitions(&conn).unwrap_or_default()
+    };
+    let total: usize = results.iter().map(|(_, n)| *n).sum();
+    let notice = if total == 0 {
+        i18n::t(&lang, "workflow.fill.none")
+    } else {
+        let details: Vec<String> = results
+            .iter()
+            .filter(|(_, n)| *n > 0)
+            .map(|(t, n)| format!("{}: +{}", t.name, n))
+            .collect();
+        i18n::tf(
+            &lang,
+            "workflow.fill.result",
+            &[("details", &details.join("; ")), ("total", &total.to_string())],
+        )
+    };
+    let wf = WfState {
+        notice: Some(notice),
+        ..Default::default()
+    };
+    workflow_page_inner(&state, &req, Some(wf), None, 200)
 }

@@ -686,6 +686,165 @@ def main() -> int:
         check("the merged PR is listed once",
               status == 200 and body.count("Fix the login crash") >= 1)
 
+        # Opt-in sync propagation. Local
+        # edits are made FIRST (issues 12 and 14, through the real
+        # UI), then the server is stopped and three more exports are
+        # run: one that adds a fresh issue 15, and one (export3)
+        # that changes issue 11 at the source only, renames issue
+        # 12 at the source, and deletes issues 13..15 at the source.
+        def local_edit_subject(number: int, subject: str) -> None:
+            status, body = client.get(f"/demo/issues/{number}")
+            assert status == 200, f"issue {number} page: {status}"
+            form = scrape_form(body, f"/demo/issues/{number}/update")
+            assert form is not None, f"no update form for issue {number}"
+            form["subject"] = subject
+            status, _ = client.post_form(f"/demo/issues/{number}/update", form)
+            assert status == 303, f"local edit of issue {number}: {status}"
+
+        local_edit_subject(12, "Sub task (local edit)")
+        local_edit_subject(14, "New follow-up issue (local edit)")
+        status, body = client.get("/demo/issues/12")
+        check("sync setup: local edit of issue 12 is in place",
+              status == 200 and "Sub task (local edit)" in body)
+        server.terminate()
+        server.wait(timeout=5)
+        server = None
+
+        def run_import(export_dir: str, *flags: str) -> dict:
+            proc = subprocess.run(
+                [IMPORTER, export_dir, data, "--mapping", mapping, *flags],
+                capture_output=True, text=True)
+            assert proc.returncode == 0, proc.stderr[-400:]
+            with open(os.path.join(export_dir, "import-report.json"),
+                      encoding="utf-8") as fh:
+                return json.load(fh)["projects"]["demo"]
+
+        check("sync setup: the import baseline file exists",
+              os.path.exists(os.path.join(data, "migration-sync", "demo.json")))
+        # A fresh issue 15 arrives by plain incremental import; it
+        # is never touched locally, so its later source-side
+        # deletion must propagate cleanly.
+        export_mid = os.path.join(base, "export_mid")
+        shutil.copytree(export2, export_mid)
+        pdir_mid = os.path.join(export_mid, "projects", "demo")
+        with open(os.path.join(pdir_mid, "issues.json"), encoding="utf-8") as fh:
+            issues_mid = json.load(fh)
+        issues_mid.append({
+            "number": 15, "subject": "Doomed issue", "description": "",
+            "tracker": "Bug", "status": {"name": "New", "closed": False},
+            "priority": "Normal", "labels": [], "author": carol_ref,
+            "assignee": None, "parent_number": None, "start_date": None,
+            "due_date": None, "estimated_hours": None, "done_ratio": 0,
+            "created_at": "2024-02-08T09:00:00Z",
+            "updated_at": "2024-02-08T09:00:00Z",
+            "journals": [], "time_entries": [],
+        })
+        write_json(os.path.join(pdir_mid, "issues.json"), issues_mid)
+        demo_mid = run_import(export_mid, "--incremental")
+        check("sync setup: issue 15 added by a plain incremental run",
+              demo_mid.get("issues") == 1, str(demo_mid)[:300])
+
+        export3 = os.path.join(base, "export3")
+        shutil.copytree(export2, export3)
+        pdir3 = os.path.join(export3, "projects", "demo")
+        with open(os.path.join(pdir3, "issues.json"), encoding="utf-8") as fh:
+            issues3 = json.load(fh)
+        by_number = {i["number"]: i for i in issues3}
+        by_number[11]["subject"] = "Installer crashes on startup"
+        by_number[11]["description"] = "Crash on start (updated)."
+        by_number[11]["updated_at"] = "2024-02-07T09:00:00Z"
+        by_number[11]["journals"][0]["comment"] = "Looking into it (updated)."
+        by_number[11]["time_entries"][0]["comment"] = \
+            "Initial investigation (revised)"
+        by_number[12]["subject"] = "Sub task renamed at source"
+        issues3 = [i for i in issues3 if i["number"] not in (13, 14, 15)]
+        write_json(os.path.join(pdir3, "issues.json"), issues3)
+
+        # Default stays safe: without the sync flags, nothing is
+        # updated or deleted, however the export changed. (This
+        # variant carries the subject changes and the deletions
+        # but NOT the journal/time-entry edits: under the
+        # fingerprint rule an edited note is simply a new note, so
+        # the append-only run would legitimately append it — the
+        # in-place update path is what the sync run below tests.)
+        export_plain = os.path.join(base, "export_plain")
+        shutil.copytree(export2, export_plain)
+        pdir_plain = os.path.join(export_plain, "projects", "demo")
+        with open(os.path.join(pdir_plain, "issues.json"),
+                  encoding="utf-8") as fh:
+            issues_plain = json.load(fh)
+        by_number_plain = {i["number"]: i for i in issues_plain}
+        by_number_plain[11]["subject"] = "Installer crashes on startup"
+        by_number_plain[12]["subject"] = "Sub task renamed at source"
+        issues_plain = [i for i in issues_plain
+                        if i["number"] not in (13, 14, 15)]
+        write_json(os.path.join(pdir_plain, "issues.json"), issues_plain)
+        demo_plain = run_import(export_plain, "--incremental")
+        check("sync: plain --incremental still updates and deletes nothing",
+              demo_plain.get("issues_updated") == 0
+              and demo_plain.get("issues_deleted") == 0
+              and demo_plain.get("journals_appended") == 0
+              and demo_plain.get("time_entries_appended") == 0
+              and demo_plain.get("sync_conflicts") == [],
+              str(demo_plain)[:300])
+        # With the flags: (a) source-only changes land, (b) the
+        # locally edited issue 12 is a conflict and stays local,
+        # (c) untouched issue 15 is deleted, (d) locally edited
+        # issue 14 survives its source-side deletion as a conflict.
+        demo_sync = run_import(export3, "--incremental",
+                               "--sync-updates", "--sync-deletes")
+        check("sync (a): source-only issue change is propagated",
+              demo_sync.get("issues_updated") == 1, str(demo_sync)[:300])
+        check("sync (a): source-only journal and time entry edits land",
+              demo_sync.get("journals_updated") == 1
+              and demo_sync.get("time_entries_updated") == 1,
+              str(demo_sync)[:300])
+        check("sync (c): untouched issue deleted at the source is deleted",
+              demo_sync.get("issues_deleted") == 1, str(demo_sync)[:300])
+        conflict_keys = {(c["kind"], c["key"])
+                         for c in demo_sync.get("sync_conflicts", [])}
+        check("sync (b)+(d): locally edited rows are reported as conflicts",
+              ("issue", "12") in conflict_keys
+              and ("issue", "14") in conflict_keys,
+              str(conflict_keys))
+        # (e) Idempotency: the same export again changes nothing
+        # (unresolved conflicts are simply reported again).
+        demo_sync2 = run_import(export3, "--incremental",
+                                "--sync-updates", "--sync-deletes")
+        check("sync (e): re-running the same sync changes nothing",
+              demo_sync2.get("issues_updated") == 0
+              and demo_sync2.get("journals_updated") == 0
+              and demo_sync2.get("time_entries_updated") == 0
+              and demo_sync2.get("issues_deleted") == 0,
+              str(demo_sync2)[:300])
+        server, client, up = boot_server(data, port)
+        check("server reboots after the sync imports", up)
+        status, _ = client.post_form(
+            "/login", {"login": "carol", "password": passwords["carol"]})
+        check("sign-in still works after the sync imports",
+              status in (200, 303), f"status {status}")
+        status, body = client.get("/demo/issues/11")
+        check("sync (a): issue 11 shows the source-side subject",
+              status == 200 and "Installer crashes on startup" in body)
+        check("sync (a): issue 11 shows the updated journal and time entry",
+              "Looking into it (updated)." in body
+              and "Initial investigation (revised)" in body)
+        status, body = client.get("/demo/issues/12")
+        check("sync (b): issue 12 keeps the local subject",
+              status == 200 and "Sub task (local edit)" in body
+              and "Sub task renamed at source" not in body)
+        status, body = client.get("/demo/issues/14")
+        check("sync (d): issue 14 survives with its local subject",
+              status == 200 and "New follow-up issue (local edit)" in body)
+        status, _ = client.get("/demo/issues/15")
+        check("sync (c): issue 15 is gone", status == 404,
+              f"status {status}")
+        status, body = client.get("/demo/issues")
+        check("sync: the issue list reflects updates, conflicts, deletion",
+              status == 200 and "Installer crashes on startup" in body
+              and "Doomed issue" not in body
+              and "Add dark mode" in body)
+
         # Every password issued across all the runs
         # above is collected in ONE file in the data directory.
         pw_path = os.path.join(data, "initial-passwords.json")
