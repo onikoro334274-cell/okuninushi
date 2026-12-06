@@ -261,6 +261,20 @@ def main() -> int:
               proc.stderr.strip()[:200])
         status, _, body = admin.get("/demo/app/branches")
         check("branch list shows main", status == 200 and "main" in body)
+        status, _, body = admin.get("/demo/app")
+        check("repo home shows the README box with the rendered heading",
+              status == 200 and 'class="readme"' in body
+              and "<h3>app</h3>" in body, f"status={status}")
+        check("repo home shows the clone popover with the HTTPS clone URL",
+              status == 200 and "clone-panel" in body
+              and f"http://127.0.0.1:{port}/demo/app.git" in body,
+              f"status={status}")
+        check("repo home shows the global menu",
+              status == 200 and 'id="global-menu"' in body,
+              f"status={status}")
+        check("repo home shows the repo-nav",
+              status == 200 and 'class="repo-nav"' in body,
+              f"status={status}")
 
         # --- tags: list page, switcher, ?ref= tree/blob ----------------
         git(["tag", "v1.0"], cwd=clone)
@@ -297,7 +311,8 @@ def main() -> int:
         status, _, body = admin.get("/demo/app/blob?ref=v1.0&path=README.md")
         check("blob at the tag ref renders the file",
               status == 200 and "# app" in body, f"status={status}")
-        # A repository without tags shows no tag UI at all.
+        # A repository without tags still shows the repo-nav tag
+        # link, but the ref switcher has no tag group.
         status, _, _ = admin.post("/demo/repos", admin.form(name="plain"))
         assert status == 303, f"create plain repo: {status}"
         plain_url = f"http://admin:{admin_token}@127.0.0.1:{port}/demo/plain.git"
@@ -313,8 +328,8 @@ def main() -> int:
         proc = git(["push", "origin", "main"], cwd=plain, check_rc=False)
         assert proc.returncode == 0, proc.stderr.strip()[:200]
         status, _, body = admin.get("/demo/plain")
-        check("tagless repo shows no tag link and no tag group",
-              status == 200 and 'href="/demo/plain/tags"' not in body
+        check("tagless repo shows the repo-nav tag link but no tag group",
+              status == 200 and 'href="/demo/plain/tags"' in body
               and "<optgroup" not in body, f"status={status}")
 
         # --- Japanese / space-containing file names -----------
@@ -806,13 +821,13 @@ def main() -> int:
               and "まだチケットがありません" in body,
               f"status={status}")
 
-        # --- project tabs + settings page -------------------------
+        # --- project sidebar + settings page ----------------------
         status, _, body = admin.get("/demo")
-        check("project top renders the tab bar with overview current",
-              status == 200 and 'class="ptabs"' in body
+        check("project top renders the sidebar with overview current",
+              status == 200 and 'class="pnav"' in body
               and '/demo" class="active" aria-current="page"' in body,
               f"status={status}")
-        check("project top tab bar carries the open-issue counter",
+        check("project top sidebar carries the open-issue counter",
               '/demo/issues">チケット <span class="kb-count">' in body)
         check("project top no longer has the link row or admin forms",
               '· <a href="/demo/workflow">' not in body
@@ -820,16 +835,16 @@ def main() -> int:
               and 'action="/demo/members"' not in body
               and 'name="ai_merge_allowed"' not in body)
         status, _, body = admin.get("/demo/issues")
-        check("issues page highlights the issues tab",
+        check("issues page highlights the issues item in the sidebar",
               status == 200 and '/demo/issues" class="active" aria-current="page"' in body)
         status, _, body = admin.get("/demo/board")
-        check("board page highlights the board tab",
+        check("board page highlights the board item in the sidebar",
               status == 200 and '/demo/board" class="active" aria-current="page"' in body)
         status, _, body = admin.get("/demo/app")
-        check("repository page highlights the repositories tab",
+        check("repository page highlights the repositories item in the sidebar",
               status == 200 and '/demo/app" class="active" aria-current="page"' in body)
         status, _, body = admin.get("/demo/wiki")
-        check("wiki page highlights the wiki tab",
+        check("wiki page highlights the wiki item in the sidebar",
               status == 200 and '/demo/wiki" class="active" aria-current="page"' in body)
         status, _, body = admin.get("/demo/settings")
         check("settings page gathers the moved admin forms",
@@ -844,17 +859,17 @@ def main() -> int:
         status, _, _ = dev.get("/demo/settings")
         check("settings page is admin-only", status == 403, f"status={status}")
         status, _, body = dev.get("/demo")
-        check("non-admin project top has no settings tab",
+        check("non-admin project top has no settings link in the sidebar",
               status == 200 and 'href="/demo/settings"' not in body)
         status, _, body = admin.get("/demo/workflow")
-        check("workflow page sits under the settings tab",
+        check("workflow page sits under the settings item in the sidebar",
               status == 200 and '/demo/settings" class="active" aria-current="page"' in body)
         status, _, _ = admin.post("/demo/repos", admin.form(name="second"))
         check("repository creation from the settings page works",
               status == 303, f"status={status}")
         status, _, body = admin.get("/demo/second")
         check("the repository created via settings renders",
-              status == 200 and 'class="ptabs"' in body)
+              status == 200 and 'class="pnav"' in body)
 
         # --- plugin delivery ------------------------------------------------------
         status, _, _ = admin.post("/demo/plugins", admin.form(

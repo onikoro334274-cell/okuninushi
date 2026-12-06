@@ -2,7 +2,8 @@
 # Okuninushi regression runner: builds the workspace and runs every test
 # suite, then prints a per-suite summary.
 #
-#   tests/run_all.sh              # unit + e2e + security + recovery +
+#   tests/run_all.sh              # unit + mikazuchi importer + migration +
+#                                 # e2e + security + recovery +
 #                                 # backup + i18n + http compat
 #   tests/run_all.sh --with-perf  # also run the performance suite
 #                                 # (tests/perf_check.py; takes minutes)
@@ -93,6 +94,26 @@ cat "$MIG_LOG"
 MIG_SUMMARY="$(grep -E '^[0-9]+/[0-9]+ checks passed' "$MIG_LOG" | tail -1)"
 record "migration" "$MIG_OK" "${MIG_SUMMARY:-no summary line (exit $MIG_OK)}"
 rm -f "$MIG_LOG"
+
+# mikazuchi lives in its own workspace, so the root `cargo test
+# --workspace` above does not cover it.  Run its full test suite
+# here; this includes the importer integration tests
+# (migration_check, import_check and project_map_check).
+echo "== mikazuchi importer tests (cargo test) =="
+MIK_LOG="$(mktemp)"
+if (cd mikazuchi && cargo test --release --offline) >"$MIK_LOG" 2>&1; then
+    MIK_OK=0
+else
+    MIK_OK=1
+fi
+MIK_PASSED="$(grep -E '^test result:' "$MIK_LOG" | awk '{s += $4} END {print s+0}')"
+MIK_FAILED="$(grep -E '^test result:' "$MIK_LOG" | awk '{s += $6} END {print s+0}')"
+if [ "$MIK_OK" -ne 0 ]; then
+    grep -E '^test .* FAILED|failures:|error' "$MIK_LOG" | head -20
+    tail -30 "$MIK_LOG"
+fi
+record "mikazuchi (Rust)" "$MIK_OK" "${MIK_PASSED} passed, ${MIK_FAILED} failed"
+rm -f "$MIK_LOG"
 
 run_suite "functional E2E" "e2e_check.py"
 run_suite "hardening" "e2e_hardening.py"

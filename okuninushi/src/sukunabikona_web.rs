@@ -42,13 +42,13 @@ fn can_write(role: &str) -> bool {
     role == "admin" || role == "developer"
 }
 
-fn kb_page(ctx: &Ctx, title: &str, body: &str) -> Response {
-    web::page(title, Some(&ctx.user), &ctx.csrf, body)
+fn kb_page(ctx: &Ctx, title: &str, body: &str, sidebar: String) -> Response {
+    web::page_project(title, Some(&ctx.user), &ctx.csrf, body, sidebar)
 }
 
 /// A form re-render after a validation failure.
-fn kb_page_400(ctx: &Ctx, title: &str, body: &str) -> Response {
-    let mut resp = kb_page(ctx, title, body);
+fn kb_page_400(ctx: &Ctx, title: &str, body: &str, sidebar: String) -> Response {
+    let mut resp = kb_page(ctx, title, body, sidebar);
     resp.status = 400;
     resp
 }
@@ -311,13 +311,12 @@ pub async fn kb_index(state: AppState, req: Request) -> Response {
         format!("<ul class=\"list\">{}</ul>", rows)
     };
 
-    let tabs = crate::web::project_tabs(&state, &lang, &ctx.project, &ctx.role, "kb");
+    let sidebar = crate::web::project_sidebar(&state, &lang, &ctx.project, &ctx.role, "kb");
     let body = format!(
-        "{crumbs}{tabs}<h1>{heading}</h1>{actions}\
+        "{crumbs}<h1>{heading}</h1>{actions}\
          <h2>{categories}</h2>{categories_html}{uncategorized_html}\
          <h2>{recent_heading}</h2>{recent_html}",
         crumbs = kb_crumbs(&ctx, vec![]),
-        tabs = tabs,
         heading = i18n::t(&lang, "kb.index_heading"),
         actions = actions,
         categories = i18n::t(&lang, "kb.categories"),
@@ -327,7 +326,7 @@ pub async fn kb_index(state: AppState, req: Request) -> Response {
         recent_html = recent_html,
     );
     let title = i18n::t(&lang, "kb.index_heading").to_string();
-    kb_page(&ctx, &title, &body)
+    kb_page(&ctx, &title, &body, sidebar)
 }
 
 // ---------- categories ----------
@@ -415,12 +414,11 @@ pub async fn kb_category_page(state: AppState, req: Request) -> Response {
         String::new()
     };
 
-    let tabs = crate::web::project_tabs(&state, &lang, &ctx.project, &ctx.role, "kb");
+    let sidebar = crate::web::project_sidebar(&state, &lang, &ctx.project, &ctx.role, "kb");
     let body = format!(
-        "{crumbs}{tabs}<h1>{name}</h1>{actions}{desc}{subcats_html}\
+        "{crumbs}<h1>{name}</h1>{actions}{desc}{subcats_html}\
          <h2>{articles_heading}</h2>{articles_html}{delete_zone}",
         crumbs = kb_crumbs(&ctx, vec![(category.name.clone(), format!("/{}/kb/categories/{}", ctx.project.key, category.id))]),
-        tabs = tabs,
         name = esc(&category.name),
         actions = actions,
         desc = desc,
@@ -429,7 +427,7 @@ pub async fn kb_category_page(state: AppState, req: Request) -> Response {
         articles_html = articles_html,
         delete_zone = delete_zone,
     );
-    kb_page(&ctx, &category.name, &body)
+    kb_page(&ctx, &category.name, &body, sidebar)
 }
 
 /// Submitted category form values.
@@ -441,7 +439,6 @@ struct CategoryForm {
 
 fn category_form(
     ctx: &Ctx,
-    tabs: &str,
     cats: &[KbCategory],
     action: &str,
     page_url: &str,
@@ -452,7 +449,7 @@ fn category_form(
 ) -> String {
     let lang = &ctx.user.locale;
     format!(
-        "{crumbs}{tabs}<h1>{heading}</h1>{summary}\
+        "{crumbs}<h1>{heading}</h1>{summary}\
          <form method=\"post\" action=\"{action}\" class=\"vform\">{csrf}\
          <p><label>{name_label}<br><input id=\"field-name\" name=\"name\" required value=\"{name}\"></label>{name_err}</p>\
          <p><label>{desc_label}<br><textarea id=\"field-description\" name=\"description\" rows=\"4\">{description}</textarea></label></p>\
@@ -460,7 +457,6 @@ fn category_form(
          <option value=\"\">{none}</option>{options}</select></label>{parent_err}</p>\
          <p><button type=\"submit\" class=\"btn-primary\">{save}</button></p></form>",
         crumbs = kb_crumbs(ctx, vec![(heading.to_string(), page_url.to_string())]),
-        tabs = tabs,
         heading = esc(heading),
         summary = error_summary(lang, errors),
         action = action,
@@ -575,9 +571,9 @@ pub async fn kb_category_new_form(state: AppState, req: Request) -> Response {
     let heading = i18n::t(&lang, "kb.new_category").to_string();
     let action = format!("/{}/kb/categories", ctx.project.key);
     let page_url = format!("/{}/kb/categories/new", ctx.project.key);
-    let tabs = crate::web::project_tabs(&state, &ctx.user.locale, &ctx.project, &ctx.role, "kb");
-    let body = category_form(&ctx, &tabs, &cats, &action, &page_url, &values, &[], None, &heading);
-    kb_page(&ctx, &heading, &body)
+    let sidebar = crate::web::project_sidebar(&state, &ctx.user.locale, &ctx.project, &ctx.role, "kb");
+    let body = category_form(&ctx, &cats, &action, &page_url, &values, &[], None, &heading);
+    kb_page(&ctx, &heading, &body, sidebar)
 }
 
 pub async fn kb_category_create(state: AppState, req: Request) -> Response {
@@ -608,9 +604,9 @@ pub async fn kb_category_create(state: AppState, req: Request) -> Response {
                 description: field(&form, "description"),
                 parent_id: field(&form, "parent_id").parse().ok(),
             };
-            let tabs = crate::web::project_tabs(&state, &ctx.user.locale, &ctx.project, &ctx.role, "kb");
-            let body = category_form(&ctx, &tabs, &cats, &action, &page_url, &submitted, &errors, None, &heading);
-            return kb_page_400(&ctx, &heading, &body);
+            let sidebar = crate::web::project_sidebar(&state, &ctx.user.locale, &ctx.project, &ctx.role, "kb");
+            let body = category_form(&ctx, &cats, &action, &page_url, &submitted, &errors, None, &heading);
+            return kb_page_400(&ctx, &heading, &body, sidebar);
         }
     };
     let result = {
@@ -630,9 +626,9 @@ pub async fn kb_category_create(state: AppState, req: Request) -> Response {
             let errors = vec![FormError::global(
                 i18n::t(&lang, "kb.error.create_failed").to_string(),
             )];
-            let tabs = crate::web::project_tabs(&state, &ctx.user.locale, &ctx.project, &ctx.role, "kb");
-            let body = category_form(&ctx, &tabs, &cats, &action, &page_url, &values, &errors, None, &heading);
-            kb_page_400(&ctx, &heading, &body)
+            let sidebar = crate::web::project_sidebar(&state, &ctx.user.locale, &ctx.project, &ctx.role, "kb");
+            let body = category_form(&ctx, &cats, &action, &page_url, &values, &errors, None, &heading);
+            kb_page_400(&ctx, &heading, &body, sidebar)
         }
     }
 }
@@ -662,9 +658,9 @@ pub async fn kb_category_edit_form(state: AppState, req: Request) -> Response {
     let heading = i18n::t(&lang, "kb.edit_category").to_string();
     let action = format!("/{}/kb/categories/{}/update", ctx.project.key, category.id);
     let page_url = format!("/{}/kb/categories/{}/edit", ctx.project.key, category.id);
-    let tabs = crate::web::project_tabs(&state, &ctx.user.locale, &ctx.project, &ctx.role, "kb");
-    let body = category_form(&ctx, &tabs, &cats, &action, &page_url, &values, &[], Some(category.id), &heading);
-    kb_page(&ctx, &heading, &body)
+    let sidebar = crate::web::project_sidebar(&state, &ctx.user.locale, &ctx.project, &ctx.role, "kb");
+    let body = category_form(&ctx, &cats, &action, &page_url, &values, &[], Some(category.id), &heading);
+    kb_page(&ctx, &heading, &body, sidebar)
 }
 
 pub async fn kb_category_update(state: AppState, req: Request) -> Response {
@@ -699,10 +695,9 @@ pub async fn kb_category_update(state: AppState, req: Request) -> Response {
                 description: field(&form, "description"),
                 parent_id: field(&form, "parent_id").parse().ok(),
             };
-            let tabs = crate::web::project_tabs(&state, &ctx.user.locale, &ctx.project, &ctx.role, "kb");
+            let sidebar = crate::web::project_sidebar(&state, &ctx.user.locale, &ctx.project, &ctx.role, "kb");
             let body = category_form(
                 &ctx,
-                &tabs,
                 &cats,
                 &action,
                 &page_url,
@@ -711,7 +706,7 @@ pub async fn kb_category_update(state: AppState, req: Request) -> Response {
                 Some(category.id),
                 &heading,
             );
-            return kb_page_400(&ctx, &heading, &body);
+            return kb_page_400(&ctx, &heading, &body, sidebar);
         }
     };
     let result = {
@@ -730,9 +725,9 @@ pub async fn kb_category_update(state: AppState, req: Request) -> Response {
             let errors = vec![FormError::global(
                 i18n::t(&lang, "kb.error.update_failed").to_string(),
             )];
-            let tabs = crate::web::project_tabs(&state, &ctx.user.locale, &ctx.project, &ctx.role, "kb");
-            let body = category_form(&ctx, &tabs, &cats, &action, &page_url, &values, &errors, Some(category.id), &heading);
-            kb_page_400(&ctx, &heading, &body)
+            let sidebar = crate::web::project_sidebar(&state, &ctx.user.locale, &ctx.project, &ctx.role, "kb");
+            let body = category_form(&ctx, &cats, &action, &page_url, &values, &errors, Some(category.id), &heading);
+            kb_page_400(&ctx, &heading, &body, sidebar)
         }
     }
 }
@@ -771,7 +766,6 @@ struct ArticleForm {
 
 fn article_form(
     ctx: &Ctx,
-    tabs: &str,
     cats: &[KbCategory],
     action: &str,
     page_url: &str,
@@ -781,7 +775,7 @@ fn article_form(
 ) -> String {
     let lang = &ctx.user.locale;
     format!(
-        "{crumbs}{tabs}<h1>{heading}</h1>{summary}\
+        "{crumbs}<h1>{heading}</h1>{summary}\
          <form method=\"post\" action=\"{action}\" class=\"vform\">{csrf}\
          <p><label>{title_label}<br><input id=\"field-title\" name=\"title\" required value=\"{title}\"></label>{title_err}</p>\
          <p><label>{category_label}<br><select id=\"field-category_id\" name=\"category_id\">\
@@ -790,7 +784,6 @@ fn article_form(
          <p><label>{comment_label}<br><input id=\"field-comment\" name=\"comment\" value=\"{comment}\"></label></p>\
          <p><button type=\"submit\" class=\"btn-primary\">{save}</button></p></form>",
         crumbs = kb_crumbs(ctx, vec![(heading.to_string(), page_url.to_string())]),
-        tabs = tabs,
         heading = esc(heading),
         summary = error_summary(lang, errors),
         action = action,
@@ -917,9 +910,9 @@ pub async fn kb_article_new_form(state: AppState, req: Request) -> Response {
     let heading = i18n::t(&lang, "kb.new_article").to_string();
     let action = format!("/{}/kb/articles", ctx.project.key);
     let page_url = format!("/{}/kb/articles/new", ctx.project.key);
-    let tabs = crate::web::project_tabs(&state, &ctx.user.locale, &ctx.project, &ctx.role, "kb");
-    let body = article_form(&ctx, &tabs, &cats, &action, &page_url, &values, &[], &heading);
-    kb_page(&ctx, &heading, &body)
+    let sidebar = crate::web::project_sidebar(&state, &ctx.user.locale, &ctx.project, &ctx.role, "kb");
+    let body = article_form(&ctx, &cats, &action, &page_url, &values, &[], &heading);
+    kb_page(&ctx, &heading, &body, sidebar)
 }
 
 pub async fn kb_article_create(state: AppState, req: Request) -> Response {
@@ -945,9 +938,9 @@ pub async fn kb_article_create(state: AppState, req: Request) -> Response {
     let values = match parse_article_form(&state, &ctx, &form, None) {
         Ok(v) => v,
         Err(errors) => {
-            let tabs = crate::web::project_tabs(&state, &ctx.user.locale, &ctx.project, &ctx.role, "kb");
-            let body = article_form(&ctx, &tabs, &cats, &action, &page_url, &submitted_article(&form), &errors, &heading);
-            return kb_page_400(&ctx, &heading, &body);
+            let sidebar = crate::web::project_sidebar(&state, &ctx.user.locale, &ctx.project, &ctx.role, "kb");
+            let body = article_form(&ctx, &cats, &action, &page_url, &submitted_article(&form), &errors, &heading);
+            return kb_page_400(&ctx, &heading, &body, sidebar);
         }
     };
     let result = {
@@ -968,9 +961,9 @@ pub async fn kb_article_create(state: AppState, req: Request) -> Response {
             let errors = vec![FormError::global(
                 i18n::t(&lang, "kb.error.create_failed").to_string(),
             )];
-            let tabs = crate::web::project_tabs(&state, &ctx.user.locale, &ctx.project, &ctx.role, "kb");
-            let body = article_form(&ctx, &tabs, &cats, &action, &page_url, &values, &errors, &heading);
-            kb_page_400(&ctx, &heading, &body)
+            let sidebar = crate::web::project_sidebar(&state, &ctx.user.locale, &ctx.project, &ctx.role, "kb");
+            let body = article_form(&ctx, &cats, &action, &page_url, &values, &errors, &heading);
+            kb_page_400(&ctx, &heading, &body, sidebar)
         }
     }
 }
@@ -1013,14 +1006,13 @@ pub async fn kb_article_page(state: AppState, req: Request) -> Response {
         String::new()
     };
     let rendered = markdown::render_markdown_page(&body_md, &build_link_ctx(&state, &ctx.project));
-    let tabs = crate::web::project_tabs(&state, &lang, &ctx.project, &ctx.role, "kb");
+    let sidebar = crate::web::project_sidebar(&state, &lang, &ctx.project, &ctx.role, "kb");
     let body = format!(
-        "{crumbs}{tabs}<h1>{title}</h1>\
+        "{crumbs}<h1>{title}</h1>\
          <p class=\"meta\">{category_label}: {category} · {version} · {updated} · \
          <a href=\"/{key}/kb/articles/{id}/history\">{history}</a>{actions}</p>\
          <div class=\"wiki-body\">{rendered}</div>",
         crumbs = kb_crumbs(&ctx, vec![(article.title.clone(), format!("/{}/kb/articles/{}", ctx.project.key, article.id))]),
-        tabs = tabs,
         title = esc(&article.title),
         category_label = i18n::t(&lang, "kb.article_category"),
         category = category_html,
@@ -1043,7 +1035,7 @@ pub async fn kb_article_page(state: AppState, req: Request) -> Response {
         actions = actions,
         rendered = rendered,
     );
-    kb_page(&ctx, &article.title, &body)
+    kb_page(&ctx, &article.title, &body, sidebar)
 }
 
 pub async fn kb_article_edit_form(state: AppState, req: Request) -> Response {
@@ -1075,9 +1067,9 @@ pub async fn kb_article_edit_form(state: AppState, req: Request) -> Response {
     let heading = i18n::t(&lang, "kb.edit_article").to_string();
     let action = format!("/{}/kb/articles/{}/update", ctx.project.key, article.id);
     let page_url = format!("/{}/kb/articles/{}/edit", ctx.project.key, article.id);
-    let tabs = crate::web::project_tabs(&state, &ctx.user.locale, &ctx.project, &ctx.role, "kb");
-    let body = article_form(&ctx, &tabs, &cats, &action, &page_url, &values, &[], &heading);
-    kb_page(&ctx, &heading, &body)
+    let sidebar = crate::web::project_sidebar(&state, &ctx.user.locale, &ctx.project, &ctx.role, "kb");
+    let body = article_form(&ctx, &cats, &action, &page_url, &values, &[], &heading);
+    kb_page(&ctx, &heading, &body, sidebar)
 }
 
 pub async fn kb_article_update(state: AppState, req: Request) -> Response {
@@ -1107,9 +1099,9 @@ pub async fn kb_article_update(state: AppState, req: Request) -> Response {
     let values = match parse_article_form(&state, &ctx, &form, Some(article.id)) {
         Ok(v) => v,
         Err(errors) => {
-            let tabs = crate::web::project_tabs(&state, &ctx.user.locale, &ctx.project, &ctx.role, "kb");
-            let body = article_form(&ctx, &tabs, &cats, &action, &page_url, &submitted_article(&form), &errors, &heading);
-            return kb_page_400(&ctx, &heading, &body);
+            let sidebar = crate::web::project_sidebar(&state, &ctx.user.locale, &ctx.project, &ctx.role, "kb");
+            let body = article_form(&ctx, &cats, &action, &page_url, &submitted_article(&form), &errors, &heading);
+            return kb_page_400(&ctx, &heading, &body, sidebar);
         }
     };
     let result = {
@@ -1130,9 +1122,9 @@ pub async fn kb_article_update(state: AppState, req: Request) -> Response {
             let errors = vec![FormError::global(
                 i18n::t(&lang, "kb.error.update_failed").to_string(),
             )];
-            let tabs = crate::web::project_tabs(&state, &ctx.user.locale, &ctx.project, &ctx.role, "kb");
-            let body = article_form(&ctx, &tabs, &cats, &action, &page_url, &values, &errors, &heading);
-            kb_page_400(&ctx, &heading, &body)
+            let sidebar = crate::web::project_sidebar(&state, &ctx.user.locale, &ctx.project, &ctx.role, "kb");
+            let body = article_form(&ctx, &cats, &action, &page_url, &values, &errors, &heading);
+            kb_page_400(&ctx, &heading, &body, sidebar)
         }
     }
 }
@@ -1180,9 +1172,9 @@ pub async fn kb_article_history(state: AppState, req: Request) -> Response {
             rollback = rollback,
         ));
     }
-    let tabs = crate::web::project_tabs(&state, &lang, &ctx.project, &ctx.role, "kb");
+    let sidebar = crate::web::project_sidebar(&state, &lang, &ctx.project, &ctx.role, "kb");
     let body = format!(
-        "{crumbs}{tabs}<h1>{heading}</h1>\
+        "{crumbs}<h1>{heading}</h1>\
          <p><a href=\"/{key}/kb/articles/{id}\">{back}</a></p>\
          <div class=\"tbl-wrap\"><table class=\"list\"><tr><th>{version}</th><th>{author}</th><th>{date}</th><th>{comment}</th><th></th></tr>{rows}</table></div>",
         crumbs = kb_crumbs(&ctx, vec![
@@ -1198,10 +1190,9 @@ pub async fn kb_article_history(state: AppState, req: Request) -> Response {
         date = i18n::t(&lang, "commits.col.date"),
         comment = i18n::t(&lang, "common.comment"),
         rows = rows,
-        tabs = tabs
     );
     let title = i18n::tf(&lang, "kb.history_heading", &[("title", &article.title)]).to_string();
-    kb_page(&ctx, &title, &body)
+    kb_page(&ctx, &title, &body, sidebar)
 }
 
 pub async fn kb_article_version_page(state: AppState, req: Request) -> Response {
@@ -1241,9 +1232,9 @@ pub async fn kb_article_version_page(state: AppState, req: Request) -> Response 
     } else {
         String::new()
     };
-    let tabs = crate::web::project_tabs(&state, &lang, &ctx.project, &ctx.role, "kb");
+    let sidebar = crate::web::project_sidebar(&state, &lang, &ctx.project, &ctx.role, "kb");
     let body = format!(
-        "{crumbs}{tabs}<h1>{title}</h1>\
+        "{crumbs}<h1>{title}</h1>\
          <p class=\"notice\">{notice}</p>{rollback}\
          <div class=\"wiki-body\">{rendered}</div>",
         crumbs = kb_crumbs(&ctx, vec![
@@ -1262,9 +1253,8 @@ pub async fn kb_article_version_page(state: AppState, req: Request) -> Response 
         )),
         rollback = rollback,
         rendered = rendered,
-        tabs = tabs
     );
-    kb_page(&ctx, &article.title, &body)
+    kb_page(&ctx, &article.title, &body, sidebar)
 }
 
 pub async fn kb_article_rollback(state: AppState, req: Request) -> Response {

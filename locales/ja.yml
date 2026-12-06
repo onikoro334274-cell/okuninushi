@@ -143,6 +143,10 @@ repo.create_failed: リポジトリの作成に失敗しました
 repo.empty: まだコミットがありません。手元で作成して push してください。
 repo.root: ルート
 repo.tree: ツリー
+repo.clone: クローン
+repo.copy: コピー
+repo.copied: コピーしました
+repo.nav: リポジトリ
 
 # ---- APIトークン ----
 tokens.col.created: 作成

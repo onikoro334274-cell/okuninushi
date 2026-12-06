@@ -135,33 +135,23 @@ fn load_pr(state: &AppState, ctx: &Ctx, req: &Request) -> Result<PullRequest, Re
         .ok_or_else(web::not_found)
 }
 
-fn header(ctx: &Ctx) -> String {
+fn header(ctx: &Ctx, active: &str) -> String {
     let lang = &ctx.user.locale;
     format!(
-        "<h1><a href=\"/{}\">{}</a> / <a href=\"/{}/{}\">{}</a></h1>\
-         <p><a href=\"/{}/{}\">{}</a> · <a href=\"/{}/{}/commits\">{}</a> · \
-         <a href=\"/{}/{}/branches\">{}</a> · <a href=\"/{}/{}/pulls\">{}</a> · \
-         <a href=\"/{}/{}/search\">{}</a></p>",
+        "<h1><a href=\"/{}\">{}</a> / <a href=\"/{}/{}\">{}</a></h1>{}",
         esc(&ctx.project.key),
         esc(&ctx.project.name),
         esc(&ctx.project.key),
         esc(&ctx.repo.name),
         esc(&ctx.repo.name),
-        esc(&ctx.project.key),
-        esc(&ctx.repo.name),
-        i18n::t(lang, "repo.tree"),
-        esc(&ctx.project.key),
-        esc(&ctx.repo.name),
-        i18n::t(lang, "repo.commits"),
-        esc(&ctx.project.key),
-        esc(&ctx.repo.name),
-        i18n::t(lang, "repo.branches"),
-        esc(&ctx.project.key),
-        esc(&ctx.repo.name),
-        i18n::t(lang, "repo.pulls"),
-        esc(&ctx.project.key),
-        esc(&ctx.repo.name),
-        i18n::t(lang, "repo.search")
+        web::repo_nav_html(
+            lang,
+            &ctx.project.key,
+            &ctx.repo.name,
+            &ctx.role,
+            active,
+            &ctx.repo.default_branch
+        )
     )
 }
 
@@ -237,12 +227,11 @@ pub async fn branches_page(state: AppState, req: Request) -> Response {
             format!("/{}/{}/branches", ctx.project.key, ctx.repo.name),
         )],
     );
-    let ptabs = crate::web::project_tabs(&state, lang, &ctx.project, &ctx.role, "repos");
+    let sidebar = crate::web::project_sidebar(&state, lang, &ctx.project, &ctx.role, "repos");
     let body = format!(
-        "{}{}{}<h2>{}</h2><div class=\"tbl-wrap\"><table class=\"list\"><tr><th>{}</th><th>{}</th><th>{}</th><th></th></tr>{}</table></div>",
+        "{}{}<h2>{}</h2><div class=\"tbl-wrap\"><table class=\"list\"><tr><th>{}</th><th>{}</th><th>{}</th><th></th></tr>{}</table></div>",
         crumbs,
-        ptabs,
-        header(&ctx),
+        header(&ctx, "branches"),
         i18n::t(lang, "branches.heading"),
         i18n::t(lang, "branches.col.branch"),
         i18n::t(lang, "branches.col.latest"),
@@ -250,7 +239,7 @@ pub async fn branches_page(state: AppState, req: Request) -> Response {
         rows
     );
     let title = i18n::t(lang, "branches.title");
-    web::page(&title, Some(&ctx.user), &ctx.csrf, &body)
+    web::page_project(&title, Some(&ctx.user), &ctx.csrf, &body, sidebar)
 }
 
 // ---------- tag list ----------
@@ -294,12 +283,11 @@ pub async fn tags_page(state: AppState, req: Request) -> Response {
             format!("/{}/{}/tags", ctx.project.key, ctx.repo.name),
         )],
     );
-    let ptabs = crate::web::project_tabs(&state, lang, &ctx.project, &ctx.role, "repos");
+    let sidebar = crate::web::project_sidebar(&state, lang, &ctx.project, &ctx.role, "repos");
     let body = format!(
-        "{}{}{}<h2>{}</h2><div class=\"tbl-wrap\"><table class=\"list\"><tr><th>{}</th><th>{}</th><th>{}</th></tr>{}</table></div>",
+        "{}{}<h2>{}</h2><div class=\"tbl-wrap\"><table class=\"list\"><tr><th>{}</th><th>{}</th><th>{}</th></tr>{}</table></div>",
         crumbs,
-        ptabs,
-        header(&ctx),
+        header(&ctx, "tags"),
         i18n::t(lang, "tags.heading"),
         i18n::t(lang, "tags.col.tag"),
         i18n::t(lang, "branches.col.latest"),
@@ -307,7 +295,7 @@ pub async fn tags_page(state: AppState, req: Request) -> Response {
         rows
     );
     let title = i18n::t(lang, "tags.title");
-    web::page(&title, Some(&ctx.user), &ctx.csrf, &body)
+    web::page_project(&title, Some(&ctx.user), &ctx.csrf, &body, sidebar)
 }
 
 // ---------- PR list ----------
@@ -408,13 +396,12 @@ pub async fn pulls_list_page(state: AppState, req: Request) -> Response {
             format!("/{}/{}/pulls", ctx.project.key, ctx.repo.name),
         )],
     );
-    let ptabs = crate::web::project_tabs(&state, lang, &ctx.project, &ctx.role, "repos");
+    let sidebar = crate::web::project_sidebar(&state, lang, &ctx.project, &ctx.role, "repos");
     let body = format!(
-        "{}{}{}<h2>{}</h2>{}<nav class=\"tabs\">{}</nav>\
+        "{}{}<h2>{}</h2>{}<nav class=\"tabs\">{}</nav>\
          <div class=\"tbl-wrap\"><table class=\"list\"><tr><th>{}</th><th>{}</th><th>{}</th><th>{}</th><th>{}</th><th>{}</th><th>{}</th></tr>{}</table></div>",
         crumbs,
-        ptabs,
-        header(&ctx),
+        header(&ctx, "pulls"),
         i18n::t(lang, "pulls.heading"),
         new_link,
         tabs,
@@ -428,7 +415,7 @@ pub async fn pulls_list_page(state: AppState, req: Request) -> Response {
         rows
     );
     let title = i18n::t(lang, "pulls.title");
-    web::page(&title, Some(&ctx.user), &ctx.csrf, &body)
+    web::page_project(&title, Some(&ctx.user), &ctx.csrf, &body, sidebar)
 }
 
 // ---------- PR creation ----------
@@ -506,15 +493,15 @@ pub async fn pulls_new_page(state: AppState, req: Request) -> Response {
         body: template_body,
         draft: false,
     };
-    let ptabs = crate::web::project_tabs(&state, &ctx.user.locale, &ctx.project, &ctx.role, "repos");
-    render_pulls_new(&ctx, &ptabs, &values, &[], 200)
+    let sidebar = crate::web::project_sidebar(&state, &ctx.user.locale, &ctx.project, &ctx.role, "repos");
+    render_pulls_new(&ctx, &sidebar, &values, &[], 200)
 }
 
 /// The PR create page, shared by the fresh page and the
 /// validation failure re-render.
 fn render_pulls_new(
     ctx: &Ctx,
-    ptabs: &str,
+    sidebar: &str,
     values: &PullFormValues,
     errors: &[FormError],
     status: u16,
@@ -536,18 +523,17 @@ fn render_pulls_new(
     );
     if branches.len() < 2 {
         let body = format!(
-            "{}{}{}<h2>{}</h2><p>{}</p>",
+            "{}{}<h2>{}</h2><p>{}</p>",
             crumbs,
-            ptabs,
-            header(ctx),
+            header(ctx, "pulls"),
             i18n::t(lang, "pulls.new.title"),
             i18n::t(lang, "pulls.need_two_branches")
         );
         let title = i18n::t(lang, "pulls.new.title");
-        return web::page(&title, Some(&ctx.user), &ctx.csrf, &body);
+        return web::page_project(&title, Some(&ctx.user), &ctx.csrf, &body, sidebar.to_string());
     }
     let body = format!(
-        "{}{}{}<h2>{}</h2>{}\
+        "{}{}<h2>{}</h2>{}\
          <form method=\"post\" action=\"/{}/{}/pulls\" class=\"vform\">{}\
          <p><label>{} <select id=\"field-source_branch\" name=\"source_branch\">{}</select></label>{} → \
          <label>{} <select id=\"field-target_branch\" name=\"target_branch\">{}</select></label>{}</p>\
@@ -556,8 +542,7 @@ fn render_pulls_new(
          <p><label><input type=\"checkbox\" name=\"draft\"{}> {}</label></p>\
          <p><button type=\"submit\" class=\"btn-primary\">{}</button></p></form>",
         crumbs,
-        ptabs,
-        header(ctx),
+        header(ctx, "pulls"),
         i18n::t(lang, "pulls.new.title"),
         error_summary(lang, errors),
         esc(&ctx.project.key),
@@ -579,7 +564,7 @@ fn render_pulls_new(
         i18n::t(lang, "pulls.create")
     );
     let title = i18n::t(lang, "pulls.new.title");
-    let mut resp = web::page(&title, Some(&ctx.user), &ctx.csrf, &body);
+    let mut resp = web::page_project(&title, Some(&ctx.user), &ctx.csrf, &body, sidebar.to_string());
     resp.status = status;
     resp
 }
@@ -656,8 +641,8 @@ pub async fn pulls_create_submit(state: AppState, req: Request) -> Response {
     if !errors.is_empty() {
         drop(conn);
         let values = PullFormValues::from_form(&form);
-        let ptabs = crate::web::project_tabs(&state, &ctx.user.locale, &ctx.project, &ctx.role, "repos");
-        return render_pulls_new(&ctx, &ptabs, &values, &errors, 400);
+        let sidebar = crate::web::project_sidebar(&state, &ctx.user.locale, &ctx.project, &ctx.role, "repos");
+        return render_pulls_new(&ctx, &sidebar, &values, &errors, 400);
     }
     let pr_id = match db::create_pull_request(
         &conn,
@@ -1561,9 +1546,9 @@ pub async fn pull_detail_page(state: AppState, req: Request) -> Response {
         ));
     }
 
-    let ptabs = crate::web::project_tabs(&state, &lang, &ctx.project, &ctx.role, "repos");
+    let sidebar = crate::web::project_sidebar(&state, &lang, &ctx.project, &ctx.role, "repos");
     let body = format!(
-        "{crumbs}{ptabs}{header}<h2>#{number} {title}</h2>{meta}{reviewers}{body_html}{linked}{diff}{conv}{actions}",
+        "{crumbs}{header}<h2>#{number} {title}</h2>{meta}{reviewers}{body_html}{linked}{diff}{conv}{actions}",
         crumbs = repo_crumbs(
             &ctx,
             vec![
@@ -1574,8 +1559,7 @@ pub async fn pull_detail_page(state: AppState, req: Request) -> Response {
                 (format!("#{}", pr.number), pr_url(&ctx, pr.number)),
             ],
         ),
-        ptabs = ptabs,
-        header = header(&ctx),
+        header = header(&ctx, "pulls"),
         number = pr.number,
         title = esc(&pr.title),
         meta = meta,
@@ -1587,7 +1571,7 @@ pub async fn pull_detail_page(state: AppState, req: Request) -> Response {
         actions = actions
     );
     let title = format!("#{} {}", pr.number, pr.title);
-    web::page(&title, Some(&ctx.user), &ctx.csrf, &body)
+    web::page_project(&title, Some(&ctx.user), &ctx.csrf, &body, sidebar)
 }
 
 // ---------- comment / review submits ----------

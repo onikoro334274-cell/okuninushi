@@ -9,6 +9,20 @@
 //!   mikazuchi-import <export-dir> <data-dir> [--mapping FILE]
 //!                 [--force] [--incremental [--sync-updates]
 //!                 [--sync-deletes]] [--owner LOGIN] [--report FILE]
+//!                 [--project-map SOURCE=TARGET ...]
+//!
+//! - --project-map SOURCE=TARGET merges the export project SOURCE
+//!   into the project that already exists under the key TARGET
+//!   instead of creating a new project (repeatable; SOURCE is the
+//!   export project key, for Redmine its project identifier).  The
+//!   merge is append-only like an incremental import, except that
+//!   an issue is recognised as already imported only through the
+//!   import baseline recorded for that source, never by its number
+//!   alone: a source issue whose number is taken in the target by
+//!   an unrelated issue is imported under a free number, and the
+//!   old -> new assignment is listed in the report
+//!   (issues_renumbered_detail).  --sync-updates / --sync-deletes
+//!   are not applied to mapped projects.
 //!
 //! - Refuses to run while the server holds <data-dir>/okuninushi.lock
 //!   (same rule as `okuninushi backup restore`).
@@ -2161,15 +2175,41 @@ fn resolve_issue_fields(
 enum ImportMode {
     Fresh,
     Incremental,
+    /// Merge into a project that already exists under a DIFFERENT
+    /// key (named by --project-map), e.g. a Redmine project merged
+    /// into the project an earlier GitLab / git import created.
+    /// Append-only like Incremental, but an existing issue is
+    /// recognised only through the baseline entries recorded for
+    /// this source project (their keys carry a per-source prefix),
+    /// never by number alone: numbers in the target may belong to
+    /// issues from another source, and a colliding source issue is
+    /// imported under a free number instead of having its journals
+    /// and time entries attached to the unrelated issue.  Sync
+    /// propagation is not applied in this mode.
+    IntoExisting,
 }
 
 #[allow(clippy::too_many_arguments)]
-fn import_project(db: &mut (dyn Store + '_), ctx: &mut Ctx, pdir: &Path, project_doc: &J, key: &str, mode: ImportMode) -> Result<J, String> {
+fn import_project(db: &mut (dyn Store + '_), ctx: &mut Ctx, pdir: &Path, project_doc: &J, key: &str, source_key: &str, mode: ImportMode) -> Result<J, String> {
     let now = now_unix();
+    // Baseline keys for a project merged in from another source
+    // carry a per-source prefix, so they can never be mistaken for
+    // the baseline of the project that was imported under the
+    // target key itself (or of another source merged into it).
+    // Issue / journal / time-entry identities are namespaced this
+    // way; wiki titles and PR numbers keep their plain keys,
+    // matching the identity the importer already uses for them
+    // (title within the project, number within the repository).
+    let baseline_prefix = if mode == ImportMode::IntoExisting {
+        format!("mapped:{source_key}:")
+    } else {
+        String::new()
+    };
+    let issue_bkey = |n: i64| format!("{baseline_prefix}{n}");
     // In incremental mode the existing project row anchors
     // everything: its id, owner and creation time are reused and the
     // row itself is never rewritten.
-    let existing: Option<(i64, i64, i64)> = if mode == ImportMode::Incremental {
+    let existing: Option<(i64, i64, i64)> = if mode != ImportMode::Fresh {
         db.scan("projects")
             .map_err(|e| format!("scan projects: {e}"))?
             .iter()
@@ -2195,7 +2235,20 @@ fn import_project(db: &mut (dyn Store + '_), ctx: &mut Ctx, pdir: &Path, project
     } else {
         SyncState::default()
     };
-    let sync_on = existing.is_some() && (ctx.sync_updates || ctx.sync_deletes);
+    // Sync propagation compares against a baseline that assumes
+    // one source per project; a merged-in project shares its target
+    // with another source, so propagation stays off there even when
+    // the flags were given (the merge itself is append-only, and
+    // re-runs still deduplicate through the baseline and the
+    // journal / time-entry fingerprints).
+    let sync_on = existing.is_some()
+        && mode != ImportMode::IntoExisting
+        && (ctx.sync_updates || ctx.sync_deletes);
+    if mode == ImportMode::IntoExisting && (ctx.sync_updates || ctx.sync_deletes) {
+        ctx.warnings.push(format!(
+            "project {key}: --sync-updates/--sync-deletes are not applied to a project merged in with --project-map; the merge is append-only"
+        ));
+    }
     let project_created = match existing {
         Some((_, _, created)) if created > 0 => created,
         _ => iso_or(jstr(project_doc, "created_at").as_deref(), now),
@@ -2401,7 +2454,42 @@ fn import_project(db: &mut (dyn Store + '_), ctx: &mut Ctx, pdir: &Path, project
         .filter(|r| cell_int(r, "issues", "project_id") == Some(project_id))
         .filter_map(|r| cell_int(r, "issues", "number").map(|n| (n, r.clone())))
         .collect();
-    let mut number_map: HashMap<i64, i64> = preexisting_issues.clone(); // source number -> rowid
+    // Issues this source already imported into the target on an
+    // earlier merged run (mode IntoExisting only): source number ->
+    // rowid, resolved through the per-source baseline entries, NOT
+    // through the numbers stored in the target.  A baseline entry
+    // whose row has since been removed from the target is ignored,
+    // so the issue is imported again below.
+    let baseline_issue_ids: HashMap<i64, i64> = if mode == ImportMode::IntoExisting {
+        let valid_ids: HashSet<i64> = preexisting_issue_rows
+            .values()
+            .map(|r| r.rowid as i64)
+            .collect();
+        sync_state
+            .entries
+            .iter()
+            .filter(|((kind, _), _)| kind == "issue")
+            .filter_map(|((_, k), e)| {
+                k.strip_prefix(&baseline_prefix)
+                    .and_then(|rest| rest.parse::<i64>().ok())
+                    .filter(|_| valid_ids.contains(&e.dest_id))
+                    .map(|n| (n, e.dest_id))
+            })
+            .collect()
+    } else {
+        HashMap::new()
+    };
+    // For a merged-in project the pre-existing numbers of the
+    // target must NOT seed the source-number map: they belong to
+    // another source's issues.  The map is filled per issue below
+    // (baseline-matched and newly inserted issues only), which is
+    // also what parent links of new issues resolve against.
+    let mut number_map: HashMap<i64, i64> = if mode == ImportMode::IntoExisting {
+        HashMap::new()
+    } else {
+        preexisting_issues.clone()
+    }; // source number -> rowid
+    let mut renumbered_detail: Vec<J> = Vec::new();
     let mut pending_parents: Vec<(i64, i64)> = Vec::new(); // (rowid, source parent number)
     // Parent-link changes for pre-existing issues (sync):
     // (rowid, source parent number; 0 clears the link).
@@ -2425,11 +2513,20 @@ fn import_project(db: &mut (dyn Store + '_), ctx: &mut Ctx, pdir: &Path, project
         // considered, and only the ones not already stored. The
         // issue row itself is never updated.
         let existing_issue_id = if source_number > 0 {
-            preexisting_issues.get(&source_number).copied()
+            match mode {
+                // A merged-in source recognises its own issues
+                // only through its baseline; a stored issue that
+                // merely shares the number is a different issue.
+                ImportMode::IntoExisting => baseline_issue_ids.get(&source_number).copied(),
+                _ => preexisting_issues.get(&source_number).copied(),
+            }
         } else {
             None
         };
         if let Some(issue_id) = existing_issue_id {
+            if source_number > 0 {
+                number_map.insert(source_number, issue_id);
+            }
             let issue_created = iso_or(jstr(issue, "created_at").as_deref(), project_created);
             let author_id = ctx
                 .users
@@ -2447,7 +2544,7 @@ fn import_project(db: &mut (dyn Store + '_), ctx: &mut Ctx, pdir: &Path, project
                 let src_hash = src_fields.hash();
                 if let Some(dst_row) = preexisting_issue_rows.get(&source_number) {
                     let dst_hash = IssueFields::from_row(dst_row).hash();
-                    let key_s = source_number.to_string();
+                    let key_s = issue_bkey(source_number);
                     match sync_state.get("issue", &key_s).map(|b| b.hash.clone()) {
                         Some(base) if base == dst_hash => {
                             if src_hash != base && ctx.sync_updates {
@@ -2583,7 +2680,7 @@ fn import_project(db: &mut (dyn Store + '_), ctx: &mut Ctx, pdir: &Path, project
                         comment.unwrap_or("").to_string(),
                         details.clone(),
                     );
-                    let jkey = format!("{source_number}|{juid}|{j_created}");
+                    let jkey = format!("{baseline_prefix}{source_number}|{juid}|{j_created}");
                     src_journal_keys.insert(jkey.clone());
                     if seen_journals.contains(&fingerprint) {
                         // Already stored with this exact content:
@@ -2688,7 +2785,7 @@ fn import_project(db: &mut (dyn Store + '_), ctx: &mut Ctx, pdir: &Path, project
             // deletion candidates; the stored row must still match
             // its baseline exactly, otherwise it is a conflict.
             if sync_on && ctx.sync_deletes && source_number > 0 {
-                let prefix = format!("{source_number}|");
+                let prefix = format!("{baseline_prefix}{source_number}|");
                 for jk in sync_state.keys_of("journal") {
                     if !jk.starts_with(&prefix) || src_journal_keys.contains(&jk) {
                         continue;
@@ -2795,7 +2892,7 @@ fn import_project(db: &mut (dyn Store + '_), ctx: &mut Ctx, pdir: &Path, project
                         t_comment.clone(),
                         t_created,
                     );
-                    let tkey = format!("{source_number}|{tuid}|{spent_on}|{t_created}");
+                    let tkey = format!("{baseline_prefix}{source_number}|{tuid}|{spent_on}|{t_created}");
                     src_time_keys.insert(tkey.clone());
                     if seen_time.contains(&fingerprint) {
                         // Already stored with this exact content:
@@ -2897,7 +2994,7 @@ fn import_project(db: &mut (dyn Store + '_), ctx: &mut Ctx, pdir: &Path, project
             // deletions (only with --sync-deletes), same rule as
             // journals above.
             if sync_on && ctx.sync_deletes && source_number > 0 {
-                let prefix = format!("{source_number}|");
+                let prefix = format!("{baseline_prefix}{source_number}|");
                 for tk in sync_state.keys_of("time_entry") {
                     if !tk.starts_with(&prefix) || src_time_keys.contains(&tk) {
                         continue;
@@ -2941,6 +3038,14 @@ fn import_project(db: &mut (dyn Store + '_), ctx: &mut Ctx, pdir: &Path, project
             let next = used_numbers.iter().max().copied().unwrap_or(0) + 1;
             if source_number > 0 {
                 n_renumbered += 1;
+                // Never renumber silently: the report lists every
+                // old -> new assignment, so references the operator
+                // has to update stay discoverable.
+                renumbered_detail.push(report_obj(vec![
+                    ("source_number", jnum(source_number)),
+                    ("assigned_number", jnum(next)),
+                    ("subject", J::Str(issue.str_or("subject", ""))),
+                ]));
             }
             next
         };
@@ -2974,7 +3079,7 @@ fn import_project(db: &mut (dyn Store + '_), ctx: &mut Ctx, pdir: &Path, project
             // Record the sync baseline for the row just imported.
             sync_state.set(
                 "issue",
-                &source_number.to_string(),
+                &issue_bkey(source_number),
                 issue_id,
                 fields.hash(),
             );
@@ -3022,7 +3127,7 @@ fn import_project(db: &mut (dyn Store + '_), ctx: &mut Ctx, pdir: &Path, project
                 if source_number > 0 {
                     sync_state.set(
                         "journal",
-                        &format!("{source_number}|{juid}|{j_created}"),
+                        &format!("{baseline_prefix}{source_number}|{juid}|{j_created}"),
                         jid,
                         journal_hash(
                             comment.unwrap_or(""),
@@ -3070,7 +3175,7 @@ fn import_project(db: &mut (dyn Store + '_), ctx: &mut Ctx, pdir: &Path, project
                 if source_number > 0 {
                     sync_state.set(
                         "time_entry",
-                        &format!("{source_number}|{tuid}|{spent_on}|{t_created}"),
+                        &format!("{baseline_prefix}{source_number}|{tuid}|{spent_on}|{t_created}"),
                         tid,
                         time_hash(hours, &activity, &entry.str_or("comment", "")),
                     );
@@ -4042,7 +4147,14 @@ fn import_project(db: &mut (dyn Store + '_), ctx: &mut Ctx, pdir: &Path, project
         ("status", J::Str("imported".into())),
         (
             "mode",
-            J::Str(if incremental { "incremental" } else { "fresh" }.into()),
+            J::Str(
+                match mode {
+                    ImportMode::Fresh => "fresh",
+                    ImportMode::Incremental => "incremental",
+                    ImportMode::IntoExisting => "into_existing",
+                }
+                .into(),
+            ),
         ),
         ("members", jnum(member_count)),
         ("issues", jnum(n_issues)),
@@ -4063,6 +4175,7 @@ fn import_project(db: &mut (dyn Store + '_), ctx: &mut Ctx, pdir: &Path, project
         ("pull_requests_deleted", jnum(n_pulls_deleted)),
         ("sync_conflicts", J::Arr(sync_conflicts)),
         ("issues_renumbered", jnum(n_renumbered)),
+        ("issues_renumbered_detail", J::Arr(renumbered_detail)),
         ("wiki_pages", jnum(n_wiki)),
         ("pull_requests", jnum(n_pulls)),
         ("pull_requests_existing", jnum(n_pulls_existing)),
@@ -4077,6 +4190,10 @@ fn import_project(db: &mut (dyn Store + '_), ctx: &mut Ctx, pdir: &Path, project
             repo_name.map(J::Str).unwrap_or(J::Null),
         ),
     ];
+    if mode == ImportMode::IntoExisting {
+        pairs.push(("source_key", J::Str(source_key.to_string())));
+        pairs.push(("target_key", J::Str(key.to_string())));
+    }
     pairs.extend(extra);
     // Hand the updated baseline to the caller, which persists it
     // only after this project's batch has committed (a rolled-back
@@ -4260,7 +4377,7 @@ fn import_work_time_tail(
 // main
 // ===========================================================================
 
-const USAGE: &str = "usage: mikazuchi-import <export-dir> <data-dir> [--mapping FILE] [--force] [--incremental [--sync-updates] [--sync-deletes]] [--owner LOGIN] [--kb-project KEY] [--report FILE]";
+const USAGE: &str = "usage: mikazuchi-import <export-dir> <data-dir> [--mapping FILE] [--force] [--incremental [--sync-updates] [--sync-deletes]] [--owner LOGIN] [--kb-project KEY] [--project-map SOURCE=TARGET ...] [--report FILE]";
 
 fn run() -> Result<i32, String> {
     let args: Vec<String> = std::env::args().skip(1).collect();
@@ -4269,6 +4386,7 @@ fn run() -> Result<i32, String> {
     let mut report_file: Option<PathBuf> = None;
     let mut owner_override: Option<String> = None;
     let mut kb_project: Option<String> = None;
+    let mut project_map: HashMap<String, String> = HashMap::new();
     let mut force = false;
     let mut incremental = false;
     let mut sync_updates = false;
@@ -4303,6 +4421,28 @@ fn run() -> Result<i32, String> {
             "--kb-project" => {
                 i += 1;
                 kb_project = Some(args.get(i).ok_or(USAGE)?.clone());
+            }
+            "--project-map" => {
+                i += 1;
+                let raw = args.get(i).ok_or(USAGE)?.clone();
+                let Some((src, dst)) = raw.split_once('=') else {
+                    return Err(format!(
+                        "--project-map expects SOURCE=TARGET, got: {raw}"
+                    ));
+                };
+                if !valid_slug(src) || !valid_slug(dst) {
+                    return Err(format!(
+                        "--project-map expects valid project keys as SOURCE=TARGET, got: {raw}"
+                    ));
+                }
+                if let Some(prev) = project_map.get(src) {
+                    if prev != dst {
+                        return Err(format!(
+                            "--project-map maps {src} to both {prev} and {dst}"
+                        ));
+                    }
+                }
+                project_map.insert(src.to_string(), dst.to_string());
             }
             "-h" | "--help" => {
                 println!("{USAGE}");
@@ -4390,9 +4530,20 @@ fn run() -> Result<i32, String> {
     } else {
         HashSet::new()
     };
+    // An export project named by --project-map is merged into its
+    // target instead of being created under its own key, so its own
+    // key existing in the target is not a conflict for it.  A map
+    // entry naming the project itself is a no-op (the normal rules
+    // for that key apply).
+    let mapped_target = |key: &str| -> Option<String> {
+        project_map
+            .get(key)
+            .filter(|t| t.as_str() != key)
+            .cloned()
+    };
     let conflicts: Vec<String> = inputs
         .iter()
-        .filter(|p| existing_keys.contains(&p.key))
+        .filter(|p| mapped_target(&p.key).is_none() && existing_keys.contains(&p.key))
         .map(|p| p.key.clone())
         .collect();
     if !conflicts.is_empty() && !force && !incremental {
@@ -4406,6 +4557,8 @@ fn run() -> Result<i32, String> {
         eprintln!("time entries are appended to existing issues; existing rows are never updated or deleted.");
         eprintln!("Add --sync-updates / --sync-deletes to also propagate source-side changes and deletions");
         eprintln!("to rows that have not been edited locally since the import; conflicts are reported, never overwritten).");
+        eprintln!("Or re-run with --project-map SOURCE=TARGET to merge an export project into the existing");
+        eprintln!("project TARGET instead of creating it under its own key.");
         return Ok(1);
     }
 
@@ -4444,8 +4597,49 @@ fn run() -> Result<i32, String> {
         sync_pending: None,
     };
     let mut project_reports: Vec<(String, J)> = Vec::new();
-    for input in &inputs {
-        if conflicts.contains(&input.key) && !incremental {
+    // Keys that exist in the target as this run proceeds: a mapped
+    // project may target a project an earlier input of the SAME
+    // export creates, so mapped projects run after all unmapped
+    // ones and existence is judged at their turn, not up front.
+    let mut live_keys: HashSet<String> = existing_keys.clone();
+    let ordered: Vec<&ProjectInput> = inputs
+        .iter()
+        .filter(|p| mapped_target(&p.key).is_none())
+        .chain(inputs.iter().filter(|p| mapped_target(&p.key).is_some()))
+        .collect();
+    for input in ordered {
+        // A mapped project merges into its target when the target
+        // exists; when it does not, the project is skipped with a
+        // reason (never silently created under either key).
+        let target_key = mapped_target(&input.key);
+        if let Some(target) = &target_key {
+            if !live_keys.contains(target) {
+                println!(
+                    "project {}: SKIPPED (mapped target {target} does not exist)",
+                    input.key
+                );
+                ctx.warnings.push(format!(
+                    "project {}: --project-map target {target} does not exist in the target; skipped",
+                    input.key
+                ));
+                project_reports.push((
+                    input.key.clone(),
+                    report_obj(vec![
+                        ("status", J::Str("skipped_error".into())),
+                        (
+                            "reason",
+                            J::Str(format!(
+                                "mapped target project '{target}' does not exist in the target"
+                            )),
+                        ),
+                        ("source_key", J::Str(input.key.clone())),
+                        ("target_key", J::Str(target.clone())),
+                    ]),
+                ));
+                continue;
+            }
+        }
+        if target_key.is_none() && conflicts.contains(&input.key) && !incremental {
             println!("project {}: SKIPPED (key already exists; --force)", input.key);
             project_reports.push((
                 input.key.clone(),
@@ -4462,15 +4656,21 @@ fn run() -> Result<i32, String> {
         // With --incremental, a conflicting project is merged into
         // (append-only) instead of skipped; --incremental wins over
         // --force for conflicting projects.
-        let mode = if conflicts.contains(&input.key) {
-            ImportMode::Incremental
-        } else {
-            ImportMode::Fresh
+        let (mode, effective_key) = match &target_key {
+            Some(target) => (ImportMode::IntoExisting, target.clone()),
+            None if conflicts.contains(&input.key) => {
+                (ImportMode::Incremental, input.key.clone())
+            }
+            None => (ImportMode::Fresh, input.key.clone()),
         };
         println!(
             "project {}: importing{}...",
             input.key,
-            if mode == ImportMode::Incremental { " (incremental)" } else { "" }
+            match mode {
+                ImportMode::Incremental => " (incremental)",
+                ImportMode::IntoExisting => " (into existing project)",
+                ImportMode::Fresh => "",
+            }
         );
         // Each project imports as ONE batch: all of its
         // rows are appended together with a single fsync, and a failure
@@ -4479,7 +4679,7 @@ fn run() -> Result<i32, String> {
         let created_snapshot = ctx.users.created.len();
         let warnings_snapshot = ctx.warnings.len();
         let outcome = db.batch(|b| {
-            import_project(b, &mut ctx, &input.dir, &input.doc, &input.key, mode)
+            import_project(b, &mut ctx, &input.dir, &input.doc, &effective_key, &input.key, mode)
                 .map_err(omoikane::Error::Query)
         });
         match outcome {
@@ -4501,6 +4701,9 @@ fn run() -> Result<i32, String> {
                     input.key,
                     report.str_or("status", "?")
                 );
+                if report.str_or("status", "") == "imported" {
+                    live_keys.insert(effective_key.clone());
+                }
                 project_reports.push((input.key.clone(), report));
             }
             Err(e) => {
@@ -4519,6 +4722,22 @@ fn run() -> Result<i32, String> {
                     ]),
                 ));
             }
+        }
+    }
+
+    // Map entries that named no project in this export are almost
+    // certainly a typo in the source key; say so instead of letting
+    // the operator believe a merge happened.
+    {
+        let mut unused: Vec<(&String, &String)> = project_map
+            .iter()
+            .filter(|(src, dst)| src != dst && !inputs.iter().any(|p| &p.key == *src))
+            .collect();
+        unused.sort();
+        for (src, dst) in unused {
+            ctx.warnings.push(format!(
+                "--project-map {src}={dst} did not match any project in the export; ignored"
+            ));
         }
     }
 

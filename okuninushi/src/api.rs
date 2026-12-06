@@ -531,19 +531,32 @@ pub async fn list_issues(state: AppState, req: Request) -> Response {
         Ok(v) => v,
         Err(r) => return r,
     };
-    let parse_filter = |name: &str| req.query_get(name).and_then(|v| v.parse::<i64>().ok());
-    // `assignee=me` resolves to the caller — how the AI worker finds
-    // the tickets assigned to it.
-    let assignee_id = if req.query_get("assignee") == Some("me") {
-        Some(user.id)
-    } else {
-        parse_filter("assignee_id")
+    // Each filter parameter may be repeated (`?status_id=1&status_id=3`);
+    // the values of one parameter are OR-ed, different parameters are
+    // AND-ed. Values that are not numbers are ignored.
+    let parse_filter = |name: &str| -> Vec<i64> {
+        let mut out: Vec<i64> = Vec::new();
+        for v in req.query_all(name) {
+            if let Ok(id) = v.parse::<i64>() {
+                if !out.contains(&id) {
+                    out.push(id);
+                }
+            }
+        }
+        out
     };
+    // `assignee=me` resolves to the caller — how the AI worker finds
+    // the tickets assigned to it. Combined with `assignee_id` values,
+    // the caller is added to the set (union).
+    let mut assignee_ids = parse_filter("assignee_id");
+    if req.query_all("assignee").contains(&"me") && !assignee_ids.contains(&user.id) {
+        assignee_ids.push(user.id);
+    }
     let filter = db::IssueFilter {
-        status_id: parse_filter("status_id"),
-        tracker_id: parse_filter("tracker_id"),
-        assignee_id,
-        priority: parse_filter("priority"),
+        status_ids: parse_filter("status_id"),
+        tracker_ids: parse_filter("tracker_id"),
+        assignee_ids,
+        priorities: parse_filter("priority"),
     };
     let conn = state.db.lock().unwrap();
     let issues = match db::list_issues(&conn, project.id, &filter) {

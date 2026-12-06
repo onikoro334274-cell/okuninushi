@@ -216,18 +216,17 @@ fn render_page(
             format!("/{}/milestones", ctx.project.key),
         )],
     );
-    let tabs = web::project_tabs(state, lang, &ctx.project, &ctx.role, "milestones");
+    let sidebar = web::project_sidebar(state, lang, &ctx.project, &ctx.role, "milestones");
     let body = format!(
-        "{crumbs}{tabs}<h1>{}</h1><p>{}</p>{create_form}{list}",
+        "{crumbs}<h1>{}</h1><p>{}</p>{create_form}{list}",
         i18n::t(lang, "milestone.title"),
         i18n::t(lang, "milestone.note"),
         crumbs = crumbs,
-        tabs = tabs,
         create_form = create_form,
         list = list,
     );
     let title = i18n::t(lang, "milestone.title");
-    web::page(&title, Some(&ctx.user), &ctx.csrf, &body)
+    web::page_project(&title, Some(&ctx.user), &ctx.csrf, &body, sidebar)
 }
 
 pub async fn milestone_create(state: AppState, req: Request) -> Response {

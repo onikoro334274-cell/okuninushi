@@ -51,6 +51,9 @@
 //!                            "+09:00". Fixed offsets only (no DST).
 //!                            Unset = UTC. Users can override it on
 //!                            their settings screen.
+//!   OKUNINUSHI_SSH_PORT          port of the SSH service used in the
+//!                            SSH clone URL shown on repository pages
+//!                            (default 22)
 //!
 //! Subcommands:
 //!   okuninushi serve             run the server (default)
@@ -155,6 +158,10 @@ pub struct Config {
     /// Site-wide default display time zone (OKUNINUSHI_TIMEZONE).
     /// UTC when unset or invalid.
     pub site_timezone: tz::Tz,
+    /// Port of the SSH service used in the SSH clone URL shown on
+    /// repository pages (OKUNINUSHI_SSH_PORT). 22 when unset or
+    /// invalid.
+    pub ssh_port: u16,
 }
 
 #[derive(Clone)]
@@ -223,6 +230,20 @@ fn load_config() -> Config {
         },
         _ => tz::Tz::utc(),
     };
+    let ssh_port = match std::env::var("OKUNINUSHI_SSH_PORT") {
+        Ok(v) if !v.trim().is_empty() => match v.trim().parse::<u16>() {
+            Ok(port) if port > 0 => port,
+            _ => {
+                eprintln!(
+                    "okuninushi: ignoring invalid OKUNINUSHI_SSH_PORT '{v}' \
+                     (want a port number such as 22 or 2222); \
+                     falling back to 22"
+                );
+                22
+            }
+        },
+        _ => 22,
+    };
     Config {
         bind: std::env::var("OKUNINUSHI_BIND").unwrap_or_else(|_| "127.0.0.1:3000".to_string()),
         repos_dir: data_dir.join("repos"),
@@ -234,6 +255,7 @@ fn load_config() -> Config {
             .unwrap_or(true),
         trusted_proxies,
         site_timezone,
+        ssh_port,
     }
 }
 
@@ -909,6 +931,7 @@ fn build_router(state: AppState) -> Router {
         .get("/:key/:repo/delete", h(&state, web::repo_delete_page))
         .post("/:key/:repo/delete", h(&state, web::repo_delete_submit))
         .get("/:key/:repo/search", h(&state, web::code_search_page))
+        .get("/:key/:repo/raw", h(&state, web::raw_file))
         .get("/:key/:repo", h(&state, web::repo_home))
         .get("/:key/:repo/tree", h(&state, web::tree_page))
         .get("/:key/:repo/blob", h(&state, web::blob_page))

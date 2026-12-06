@@ -265,19 +265,38 @@ fn day_px(days: i64) -> i64 {
 
 fn filter_params(filter: &IssueFilter) -> Vec<(String, String)> {
     let mut v = Vec::new();
-    if let Some(x) = filter.status_id {
+    for x in &filter.status_ids {
         v.push(("status".into(), x.to_string()));
     }
-    if let Some(x) = filter.tracker_id {
+    for x in &filter.tracker_ids {
         v.push(("tracker".into(), x.to_string()));
     }
-    if let Some(x) = filter.assignee_id {
+    for x in &filter.assignee_ids {
         v.push(("assignee".into(), x.to_string()));
     }
-    if let Some(x) = filter.priority {
+    for x in &filter.priorities {
         v.push(("priority".into(), x.to_string()));
     }
     v
+}
+
+/// Parse repeated parameter values into ids, dropping values
+/// that are not numbers and duplicates (order is preserved).
+fn parse_id_list<'a>(values: impl Iterator<Item = &'a str>) -> Vec<i64> {
+    let mut out: Vec<i64> = Vec::new();
+    for v in values {
+        if let Ok(id) = v.parse::<i64>() {
+            if !out.contains(&id) {
+                out.push(id);
+            }
+        }
+    }
+    out
+}
+
+/// Visible row count of a multi-select filter control.
+fn multi_size(count: usize) -> usize {
+    count.clamp(2, 6)
 }
 
 fn query_string(params: &[(String, String)]) -> String {
@@ -322,10 +341,10 @@ fn filter_form(
     members: &[(i64, String, String, String)],
     window: &Window,
 ) -> String {
-    let opts = |current: Option<i64>, items: &[(i64, String)]| -> String {
-        let mut out = format!("<option value=\"\">{}</option>", i18n::t(lang, "common.all"));
+    let opts = |current: &[i64], items: &[(i64, String)]| -> String {
+        let mut out = String::new();
         for (id, name) in items {
-            let sel = if current == Some(*id) { " selected" } else { "" };
+            let sel = if current.contains(id) { " selected" } else { "" };
             out.push_str(&format!("<option value=\"{id}\"{sel}>{}</option>", esc(name)));
         }
         out
@@ -349,19 +368,22 @@ fn filter_form(
     };
     format!(
         "<form method=\"get\" action=\"/{key}/gantt\" class=\"filters\">{hidden}\
-         <label>{} <select name=\"status\">{}</select></label> \
-         <label>{} <select name=\"assignee\">{}</select></label> \
-         <label>{} <select name=\"tracker\">{}</select></label> \
-         <label>{} <select name=\"priority\">{}</select></label> \
+         <label>{} <select name=\"status\" multiple size=\"{}\">{}</select></label> \
+         <label>{} <select name=\"assignee\" multiple size=\"{}\">{}</select></label> \
+         <label>{} <select name=\"tracker\" multiple size=\"{}\">{}</select></label> \
+         <label>{} <select name=\"priority\" multiple size=\"4\">{}</select></label> \
          <button type=\"submit\">{}</button></form>",
         i18n::t(lang, "common.status"),
-        opts(filter.status_id, &status_items),
+        multi_size(status_items.len()),
+        opts(&filter.status_ids, &status_items),
         i18n::t(lang, "common.assignee"),
-        opts(filter.assignee_id, &member_items),
+        multi_size(member_items.len()),
+        opts(&filter.assignee_ids, &member_items),
         i18n::t(lang, "common.tracker"),
-        opts(filter.tracker_id, &tracker_items),
+        multi_size(tracker_items.len()),
+        opts(&filter.tracker_ids, &tracker_items),
         i18n::t(lang, "common.priority"),
-        opts(filter.priority, &priority_items),
+        opts(&filter.priorities, &priority_items),
         i18n::t(lang, "common.filter"),
     )
 }
@@ -372,12 +394,11 @@ pub async fn gantt_page(state: AppState, req: Request) -> Response {
         Err(r) => return r,
     };
     let lang = ctx.user.locale.clone();
-    let parse = |name: &str| req.query_get(name).and_then(|v| v.parse::<i64>().ok());
     let filter = IssueFilter {
-        status_id: parse("status"),
-        tracker_id: parse("tracker"),
-        assignee_id: parse("assignee"),
-        priority: parse("priority"),
+        status_ids: parse_id_list(req.query_all("status").into_iter()),
+        tracker_ids: parse_id_list(req.query_all("tracker").into_iter()),
+        assignee_ids: parse_id_list(req.query_all("assignee").into_iter()),
+        priorities: parse_id_list(req.query_all("priority").into_iter()),
     };
     let (issues, statuses, trackers, members) = {
         let conn = state.db.lock().unwrap();
@@ -592,9 +613,9 @@ pub async fn gantt_page(state: AppState, req: Request) -> Response {
             format!("/{}/gantt", ctx.project.key),
         )],
     );
-    let tabs = crate::web::project_tabs(&state, &lang, &ctx.project, &ctx.role, "gantt");
+    let sidebar = crate::web::project_sidebar(&state, &lang, &ctx.project, &ctx.role, "gantt");
     let body = format!(
-        "{crumbs}{tabs}<h1>{}</h1>\
+        "{crumbs}<h1>{}</h1>\
          {filter_html}{nav}{chart}{no_date_html}",
         esc(&i18n::tf(
             &lang,
@@ -602,8 +623,7 @@ pub async fn gantt_page(state: AppState, req: Request) -> Response {
             &[("project", &esc(&ctx.project.name))]
         )),
         crumbs = crumbs,
-        tabs = tabs
     );
     let title = i18n::t(&lang, "gantt.title");
-    web::page(&title, Some(&ctx.user), &ctx.csrf, &body)
+    web::page_project(&title, Some(&ctx.user), &ctx.csrf, &body, sidebar)
 }

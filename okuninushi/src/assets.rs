@@ -43,82 +43,46 @@ pub async fn keys_js_asset(_state: AppState, _req: Request) -> Response {
     Response::bytes(200, "text/javascript; charset=utf-8", KEYS_JS.as_bytes().to_vec())
 }
 
-pub const NAV_JS: &str = r##"// Okuninushi navigation toggle (GitLab Super Sidebar pattern).
-// One button in the header drives two modes:
-//   - desktop (>1020px): collapses/expands the sidebar; the choice
-//     is remembered in localStorage.
-//   - narrow (<=1020px): opens/closes the aggregated menu panel
-//     (navigation links plus the user block); Escape closes it.
-// The sidebar is marked inert + aria-hidden while hidden so it
-// leaves the tab order and the accessibility tree. Without this
-// script the sidebar simply stays visible (the CSS only hides it
-// under body.js-nav), so navigation never depends on JS.
+pub const NAV_JS: &str = r##"// Okuninushi global menu toggle.
+// The header hamburger button opens and closes the global menu
+// panel (#global-menu), which aggregates the user-level
+// destinations. Escape closes it, a click outside closes it, and
+// opening it moves focus to its first link. The sidebar is not
+// driven by this script at all: it keeps the plain CSS layout
+// (a strip at narrow widths) with or without JS. Without this
+// script the panel simply stays hidden and the topbar and
+// sidebar remain the navigation.
 (function () {
   var toggle = document.getElementById('nav-toggle');
-  var sidebar = document.getElementById('sidenav');
-  if (!toggle || !sidebar) { return; }
-  var body = document.body;
-  body.classList.add('js-nav');
-  var mq = window.matchMedia('(max-width: 1020px)');
-  var KEY = 'okuninushi-nav-closed';
-
-  function setHidden(hidden) {
-    if (hidden) {
-      sidebar.setAttribute('aria-hidden', 'true');
-      sidebar.setAttribute('inert', '');
-    } else {
-      sidebar.removeAttribute('aria-hidden');
-      sidebar.removeAttribute('inert');
-    }
+  var menu = document.getElementById('global-menu');
+  if (!toggle || !menu) { return; }
+  document.body.classList.add('js-nav');
+  function isOpen() { return !menu.hidden; }
+  function setOpen(open) {
+    menu.hidden = !open;
+    toggle.setAttribute('aria-expanded', open ? 'true' : 'false');
   }
-  function storedClosed() {
-    try { return localStorage.getItem(KEY) === '1'; } catch (e) { return false; }
-  }
-  function storeClosed(closed) {
-    try { localStorage.setItem(KEY, closed ? '1' : '0'); } catch (e) {}
-  }
-  // Apply the state appropriate for the current width class.
-  function apply() {
-    body.classList.remove('nav-open');
-    if (mq.matches) {
-      body.classList.remove('nav-closed');
-      toggle.setAttribute('aria-expanded', 'false');
-      setHidden(true);
-    } else {
-      var closed = storedClosed();
-      body.classList.toggle('nav-closed', closed);
-      toggle.setAttribute('aria-expanded', closed ? 'false' : 'true');
-      setHidden(closed);
-    }
-  }
-  toggle.addEventListener('click', function () {
-    if (mq.matches) {
-      var open = body.classList.toggle('nav-open');
-      toggle.setAttribute('aria-expanded', open ? 'true' : 'false');
-      setHidden(!open);
-      if (open) {
-        var first = sidebar.querySelector('nav a');
-        if (first) { first.focus(); }
-      }
-    } else {
-      var closed = body.classList.toggle('nav-closed');
-      toggle.setAttribute('aria-expanded', closed ? 'false' : 'true');
-      setHidden(closed);
-      storeClosed(closed);
-      if (closed) { toggle.focus(); }
+  toggle.addEventListener('click', function (ev) {
+    ev.stopPropagation();
+    var open = !isOpen();
+    setOpen(open);
+    if (open) {
+      var first = menu.querySelector('a');
+      if (first) { first.focus(); }
     }
   });
+  document.addEventListener('click', function (ev) {
+    if (!isOpen()) { return; }
+    if (menu.contains(ev.target) || toggle.contains(ev.target)) { return; }
+    setOpen(false);
+  });
   document.addEventListener('keydown', function (ev) {
-    if (ev.key === 'Escape' && mq.matches && body.classList.contains('nav-open')) {
-      body.classList.remove('nav-open');
-      toggle.setAttribute('aria-expanded', 'false');
-      setHidden(true);
+    if (ev.key === 'Escape' && isOpen()) {
+      setOpen(false);
       toggle.focus();
     }
   });
-  if (mq.addEventListener) { mq.addEventListener('change', apply); }
-  else if (mq.addListener) { mq.addListener(apply); }
-  apply();
+  setOpen(false);
 })();
 
 // Repository branch switcher: choosing a branch submits its GET
@@ -132,6 +96,86 @@ pub const NAV_JS: &str = r##"// Okuninushi navigation toggle (GitLab Super Sideb
       if (this.form) { this.form.submit(); }
     });
   }
+})();
+
+// Repository clone popover: the clone button opens and closes
+// the panel with the HTTPS / SSH clone URLs, the tabs switch
+// which URL is shown, and the copy button copies the visible
+// URL. Pages without a clone panel are left completely alone.
+(function () {
+  var boxes = document.querySelectorAll('.clone-box');
+  if (!boxes.length) { return; }
+  function closeAll(except) {
+    for (var i = 0; i < boxes.length; i++) {
+      if (boxes[i] === except) { continue; }
+      var panel = boxes[i].querySelector('.clone-panel');
+      var toggle = boxes[i].querySelector('.clone-toggle');
+      if (panel) { panel.hidden = true; }
+      if (toggle) { toggle.setAttribute('aria-expanded', 'false'); }
+    }
+  }
+  for (var i = 0; i < boxes.length; i++) {
+    (function (box) {
+      var toggle = box.querySelector('.clone-toggle');
+      var panel = box.querySelector('.clone-panel');
+      if (!toggle || !panel) { return; }
+      toggle.addEventListener('click', function (ev) {
+        ev.stopPropagation();
+        var open = panel.hidden;
+        closeAll(box);
+        panel.hidden = !open;
+        toggle.setAttribute('aria-expanded', open ? 'true' : 'false');
+      });
+      var tabs = box.querySelectorAll('.clone-tab');
+      var urls = box.querySelectorAll('.clone-url');
+      for (var t = 0; t < tabs.length; t++) {
+        tabs[t].addEventListener('click', function () {
+          var proto = this.getAttribute('data-clone-tab');
+          for (var a = 0; a < tabs.length; a++) {
+            tabs[a].classList.toggle('active', tabs[a] === this);
+          }
+          for (var u = 0; u < urls.length; u++) {
+            urls[u].hidden = urls[u].getAttribute('data-clone-url') !== proto;
+          }
+        });
+      }
+      var copy = box.querySelector('.clone-copy');
+      if (copy) {
+        copy.addEventListener('click', function () {
+          var input = null;
+          for (var u = 0; u < urls.length; u++) {
+            if (!urls[u].hidden) { input = urls[u]; break; }
+          }
+          if (!input) { return; }
+          function done() {
+            var original = copy.getAttribute('data-copy-label') || copy.textContent;
+            copy.setAttribute('data-copy-label', original);
+            copy.textContent = copy.getAttribute('data-copied') || original;
+            setTimeout(function () { copy.textContent = original; }, 1600);
+          }
+          function fallback() {
+            input.hidden = false;
+            input.focus();
+            input.select();
+          }
+          if (navigator.clipboard && navigator.clipboard.writeText) {
+            navigator.clipboard.writeText(input.value).then(done, fallback);
+          } else {
+            fallback();
+          }
+        });
+      }
+    })(boxes[i]);
+  }
+  document.addEventListener('click', function (ev) {
+    for (var i = 0; i < boxes.length; i++) {
+      if (boxes[i].contains(ev.target)) { return; }
+    }
+    closeAll(null);
+  });
+  document.addEventListener('keydown', function (ev) {
+    if (ev.key === 'Escape') { closeAll(null); }
+  });
 })();
 "##;
 
@@ -175,10 +219,10 @@ pub const KEYS_JS: &str = r##"// Okuninushi keyboard shortcuts (Linear/GitHub pa
     }
     return false;
   }
-  // Project tabs (rendered on every project page) provide the
-  // project-scoped destinations the same way.
+  // The project sidebar (rendered on project pages) provides
+  // the project-scoped destinations the same way.
   function tabTo(suffix) {
-    var links = document.querySelectorAll('.ptabs a[href]');
+    var links = document.querySelectorAll('.pnav a[href]');
     for (var i = 0; i < links.length; i++) {
       var href = links[i].getAttribute('href');
       if (href && href.length >= suffix.length &&
@@ -413,15 +457,46 @@ mark{background:#FFE3C2;padding:0 .1em}
 }
 .sidebar nav a:hover{background:var(--hover);text-decoration:none}
 .side-sep{border:none;border-top:1px solid var(--border);margin:12px 4px}
-/* User block inside the collapsible panel. Hidden on desktop and
-   in the no-JS strip layout (the topbar carries the same actions
-   there); shown only in the narrow JS panel mode, where the
-   topbar's right side is hidden and the panel aggregates both
-   navigation and user actions. */
-.side-user{display:none;padding:2px 10px 10px}
-.side-user-name{display:block;font-weight:600;margin-bottom:6px}
-/* Desktop: the header toggle collapses the sidebar entirely. */
-body.nav-closed .sidebar{display:none}
+/* Global menu: the dropdown panel under the header, opened from
+   the hamburger toggle. It uses the dark header palette so it
+   reads as part of the topbar, with the shared variables for its
+   surfaces and accents so themes follow. */
+.global-menu{
+  position:fixed;top:52px;left:12px;z-index:50;
+  min-width:240px;max-width:min(320px,calc(100vw - 24px));
+  background:var(--header-bg);color:#fff;
+  border:1px solid rgba(255,255,255,.18);border-radius:12px;
+  padding:10px 8px 12px;box-shadow:0 12px 32px rgba(23,19,33,.35);
+}
+.global-menu[hidden]{display:none}
+.global-menu nav a{
+  display:block;padding:6px 10px;margin:1px 0;border-radius:6px;
+  color:#D8D2EE;font-size:14px;
+}
+.global-menu nav a:hover{background:rgba(255,255,255,.14);color:#fff;text-decoration:none}
+.global-user{padding:2px 10px 8px}
+.global-user-name{display:block;font-weight:600;color:#fff}
+.global-sep{border:none;border-top:1px solid rgba(255,255,255,.22);margin:10px 4px}
+.global-menu form{margin:2px 10px 0}
+.global-menu button{
+  background:transparent;border:1px solid rgba(255,255,255,.4);color:#fff;
+  border-radius:999px;padding:4px 11px;font-size:13px;cursor:pointer;
+}
+.global-menu button:hover{background:rgba(255,255,255,.14);border-color:rgba(255,255,255,.6)}
+/* Project sidebar navigation: the vertical counterpart of the
+   project tab bar. Items reuse the sidebar link shape; the
+   current section is emphasised with the hover surface, a
+   heavier weight and an accent bar. */
+.sidebar nav a.active,.sidebar .pnav a.active{
+  background:var(--hover);color:var(--ink);font-weight:600;
+  box-shadow:inset 3px 0 0 var(--accent);
+}
+.pnav-head{padding:2px 10px 10px}
+.pnav-head a{
+  display:block;color:var(--ink);font-weight:700;font-size:15px;
+  overflow-wrap:anywhere;
+}
+.pnav-head a:hover{color:var(--brand);text-decoration:none}
 .content{flex:1;min-width:0;padding:20px 24px 56px}
 
 /* ---------- tables ---------- */
@@ -650,11 +725,11 @@ button.link-button{background:none;border:none;padding:0;color:var(--accent);
 
 /* ---------- filter bars (GitLab filter pattern) ---------- */
 .filters{
-  display:flex;flex-wrap:wrap;align-items:center;gap:8px 14px;
+  display:flex;flex-wrap:wrap;align-items:flex-start;gap:8px 14px;
   background:var(--surface);border:1px solid var(--border);
   border-radius:16px;padding:8px 12px;margin:10px 0 14px;
 }
-.filters label{display:inline-flex;align-items:center;gap:6px}
+.filters label{display:inline-flex;align-items:flex-start;gap:6px;padding-top:2px}
 
 /* ---------- vertical forms (Pajamas form groups) ---------- */
 /* Label above the field, fields on an 8/16px spacing rhythm. */
@@ -789,28 +864,63 @@ summary.pr-file-head{cursor:pointer}
 }
 .tabs a:hover{color:var(--ink)}
 .tabs a.active{color:var(--ink);font-weight:600;border-bottom-color:var(--accent)}
-/* Project section tabs: one tab row shared by every
-   project page, directly under the breadcrumb trail (Primer
-   UnderlineNav / Redmine project menu). The row never wraps: on
-   narrow screens it scrolls sideways inside its own strip, so
-   the page body never scrolls horizontally. The current section
-   is bold with an accent underline and carries
-   aria-current="page"; open counts ride along as counter pills
-   (Primer CounterLabel, reusing .kb-count). Colors come from the
-   variables only, so themes follow. */
-.ptabs{
+/* Repository navigation: an underline-tab row, one row per
+   repository page under the repository header. The row scrolls
+   sideways inside its own strip on narrow screens instead of
+   wrapping. */
+.repo-nav{
   display:flex;gap:4px;flex-wrap:nowrap;overflow-x:auto;
   border-bottom:1px solid var(--border);margin:0 0 16px;
   scrollbar-width:thin;
 }
-.ptabs a{
+.repo-nav a{
   display:inline-flex;align-items:center;gap:7px;flex-shrink:0;
   padding:7px 12px;color:var(--muted);text-decoration:none;
   border-bottom:2px solid transparent;margin-bottom:-1px;
   white-space:nowrap;
 }
-.ptabs a:hover{color:var(--ink)}
-.ptabs a.active{color:var(--ink);font-weight:600;border-bottom-color:var(--accent)}
+.repo-nav a:hover{color:var(--ink);text-decoration:none}
+.repo-nav a.active{color:var(--ink);font-weight:600;border-bottom-color:var(--accent)}
+/* Clone popover (GitHub pattern): a button in the repository
+   header opening a dropdown panel with the HTTPS / SSH clone
+   URLs, tab switching and a copy button. */
+.clone-box{position:relative;display:inline-block;margin:0 0 12px}
+.clone-panel{
+  position:absolute;top:calc(100% + 6px);left:0;z-index:30;
+  width:min(440px,calc(100vw - 32px));
+  background:#fff;border:1px solid var(--border);border-radius:12px;
+  box-shadow:0 12px 32px rgba(23,19,33,.18);padding:12px;
+}
+.clone-panel[hidden]{display:none}
+.clone-tabs{
+  display:flex;gap:4px;margin:0 0 10px;
+  border-bottom:1px solid var(--border);
+}
+.clone-tabs button{
+  border:1px solid transparent;border-bottom:none;border-radius:8px 8px 0 0;
+  background:transparent;color:var(--muted);padding:5px 14px;margin-bottom:-1px;
+}
+.clone-tabs button:hover{background:var(--surface);color:var(--ink)}
+.clone-tabs button.active{
+  color:var(--ink);font-weight:600;background:var(--surface);
+  border-color:var(--border);border-bottom:2px solid var(--accent);
+}
+.clone-row{display:flex;gap:8px;align-items:center}
+.clone-url{
+  flex:1;min-width:0;font-family:var(--mono);font-size:12.5px;
+}
+.clone-copy{flex:0 0 auto;white-space:nowrap}
+/* README rendering under the root tree listing: a framed box
+   with the file name as its header bar, in the file-box family. */
+.readme{
+  border:1px solid var(--border);border-radius:16px;overflow:hidden;margin:16px 0;
+}
+.readme-title{
+  background:var(--surface);padding:8px 14px;margin:0;
+  border-bottom:1px solid var(--border);font-size:15px;font-weight:600;
+}
+.readme-body{padding:6px 16px 12px}
+.readme-body img{max-width:100%}
 /* Sign-in / registration as one narrow centered card (GitLab
    sign-in, Primer auth form): the form is the whole page's job, so
    it gets a framed card instead of the full content column. */
@@ -896,16 +1006,13 @@ table.sheet th.hol.today,table.sheet td.hol.today{
   .content{padding:16px 14px 40px}
   .topbar{padding:0 12px}
   .topbar .user-name{display:none}
-  /* With JS, the sidebar becomes a collapsible vertical panel
-     driven by the header toggle, and the topbar's user actions
-     move into it (the .side-user block). Without JS the strip
-     above remains, so navigation never depends on the script. */
-  body.js-nav .sidebar{display:none}
-  body.js-nav.nav-open .sidebar{display:block}
-  body.js-nav .sidebar nav a{display:block;margin:1px 0}
-  body.js-nav .side-sep{display:block}
-  body.js-nav .side-user{display:block}
+  /* With JS, the global menu aggregates the topbar's user
+     actions (its panel is the single home for them at narrow
+     widths), so the topbar right side is hidden; without JS it
+     stays visible and the global menu stays hidden. The sidebar
+     keeps the strip layout above in both cases. */
   body.has-nav.js-nav .topbar-right{display:none}
+  .global-menu{left:8px;right:8px;max-width:none}
   /* Kanban columns wrap into rows instead of overflowing sideways;
      on desktop the board keeps its single-row horizontal scroll. */
   .kb-board{flex-wrap:wrap;overflow-x:visible}

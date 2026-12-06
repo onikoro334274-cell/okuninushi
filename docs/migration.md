@@ -90,7 +90,7 @@ python3 migration/fetch_svn.py --out export --project myproject \
 ```sh
 mikazuchi/target/release/mikazuchi-import export /path/to/okuninushi-data \
     [--mapping my-mapping.json] [--force] [--incremental] [--owner LOGIN] \
-    [--kb-project KEY] [--report report.json]
+    [--kb-project KEY] [--project-map <移行元キー>=<既存キー> ...] [--report report.json]
 # 差分取り込みで更新・削除の伝播も行う場合（任意）:
 #   --incremental --sync-updates --sync-deletes   （--sync で両方の省略形）
 ```
@@ -289,6 +289,40 @@ Git は空ディレクトリを保持できないため、SVN の空ディレク
 - **冪等性**: 同じ export を同じフラグで再実行しても、更新・削除は二度起きず、件数はすべて 0 に戻ります（未解消の競合だけが再報告されます）。
 - **レポート**: プロジェクトごとに `issues_updated`／`issues_deleted`、`journals_updated`／`journals_deleted`、`time_entries_updated`／`time_entries_deleted`、`wiki_updated`／`wiki_deleted`、`pull_requests_updated`／`pull_requests_deleted` の件数と、`sync_conflicts`（競合の一覧）が出ます。
 
+## 既存プロジェクトへの取り込み（`--project-map`）
+
+移行元ごとにプロジェクトが分かれてしまうケースのための取り込み方法です。典型的な流れは、同じ対象を扱う複数の移行元を1つのプロジェクトへ集約することです。
+
+1. 先に GitLab／Git 側を通常どおり移行し、取り込み先にプロジェクトを作ります（リポジトリもこの時点で入ります）。
+2. 次に Redmine 側を取得し、`--project-map` で Redmine のプロジェクトを、手順1で作った既存プロジェクトへ対応付けて取り込みます。
+
+```sh
+# 手順1：GitLab 側を先に取り込み、プロジェクト（例：キー existing）を作る
+mikazuchi/target/release/mikazuchi-import export-gitlab /path/to/okuninushi-data
+
+# 手順2：Redmine 側を取り込み、移行元キー myproject を既存キー existing へ対応付ける
+mikazuchi/target/release/mikazuchi-import export-redmine /path/to/okuninushi-data \
+    --project-map myproject=existing
+```
+
+- **引数の使い方**：`--project-map <移行元キー>=<既存キー>` の形で指定し、複数プロジェクトを対応付けるときは繰り返し指定できます。移行元キーは中間形式のプロジェクトキーで、Redmine ではプロジェクト識別子です。指定が無いプロジェクトは従来どおり、そのキーで新規作成します（キーが既にあれば従来の衝突時の扱いに従います）。
+- **追記型マージ**：指定したプロジェクトは、新規作成ではなく「既存プロジェクトへの追記型マージ」になります。プロジェクト行（名前・説明・オーナー）は書き換えません。メンバー・チケット・履歴・工数・Wiki・KB などは、既存プロジェクトへ追加されます。
+- **対応先が存在しない場合**：既存キーに対応するプロジェクトが取り込み先に無いときは、そのプロジェクトだけを取り込まず、プロジェクトも作りません。レポートにはそのプロジェクトが `skipped_error` として理由つきで残ります。他のプロジェクトの取り込みは続行します。
+
+### 対応付けの規則
+
+- **チケット番号**：移行元の番号が取り込み先で空いていれば、その番号を保持します。既に別のチケットが使っている場合は、衝突したチケットを黙って既存チケットへ結びつけたりはせず、使用中の最大番号＋1の空き番号を割り当てます。振り直しはレポートの `issues_renumbered`（件数）と `issues_renumbered_detail`（一覧）に出ます。一覧の各要素には `source_number`（移行元の番号）・`assigned_number`（割り当てた番号）・`subject`（件名）が入るので、移行後に参照を直す必要があるチケットをここで確認できます。履歴（journals）・工数は振り直し先のチケットに付き、親チケットのリンクも振り直し後の番号で正しく解決されます。
+- **ユーザー**：`login` で既存ユーザーに結びつきます。取り込み先のユーザーテーブルにはメールアドレスの列が無いため、照合は `login` のみで行います（メールアドレスでは結びつきません）。同じ `login` のユーザーがいれば再利用し、いなければ新規作成します。
+- **トラッカー・状態**：名前で既存のものを再利用し、無いものだけを作成します。
+- **Wiki・KB**：タイトルで対応付けます。同名のページ／記事が既にある場合は既存を残し、新規のものだけを追加します（同名ページの内容同士をマージはしません。下記「再実行時の扱い」も参照）。
+
+### 再実行時の扱い
+
+- 同じ `--project-map` 指定でもう一度取り込みを実行しても、二重にはなりません。取り込み側は移行元専用のベースライン記録で「自分の取り込み分」を認識し、既に取り込んだチケット・履歴・工数などを再追加しません。
+- **注意点（1）同期伝播は効きません**：指定したプロジェクトには `--sync-updates`／`--sync-deletes` は適用されません（追記型のみです）。両フラグを指定して実行した場合は、その旨の警告がレポートに残ります。移行元の更新・削除を既存プロジェクトへ伝播させたい場合でも、この方法では行えません。
+- **注意点（2）ベースラインのファイルを消さないでください**：ベースラインはサイドカーファイル `<data-dir>/migration-sync/<対象キー>.json`（対象キーは対応先の既存プロジェクトキー）に記録されます。このファイルが失われると、再実行時に自分の取り込み分を認識できず、重複して取り込まれることがあります。バックアップやデータディレクトリの整理では、このファイルも対象に含めてください。
+- **注意点（3）Wiki・KB の同名ページはマージされません**：再実行でも初回でも、同名の Wiki ページ／KB 記事がある場合は既存の内容がそのまま残り、移行元の内容は追加されません。内容を寄せたい場合は、取り込み後に手で編集してください。
+
 ## テスト
 
 ```sh
@@ -296,6 +330,6 @@ bash migration/tests/run_migration_tests.sh
 ```
 
 - 取得側：記録済み API 応答フィクスチャ（GitLab／Redmine）に対するスタブサーバーで変換を検証。KB／work_time は pg_dump・mysqldump・CSV の各フィクスチャで検証。SVN は `svnadmin` で作る実フィクスチャ（trunk/branches/tags・複数著者・空ディレクトリ）で変換・著者・ブランチ／タグ・.gitkeep を検証（`migration/tests/test_fetch.py`。svn ツールが無い環境では SVN 分はスキップ）。
-- 取り込み側：フィクスチャの中間形式→空データディレクトリ→Omoikane の内容検証（KB のカテゴリ階層・版・検索ドキュメント含む。`mikazuchi/tests/migration_check.rs`）。
+- 取り込み側：フィクスチャの中間形式→空データディレクトリ→Omoikane の内容検証（KB のカテゴリ階層・版・検索ドキュメント含む。`mikazuchi/tests/migration_check.rs`）。既存プロジェクトへの取り込み（`--project-map`）は、番号衝突時の振り直しとレポート、履歴・工数の付け先、ユーザーの再利用、再実行で二重にならないことを `mikazuchi/tests/project_map_check.rs` で検証します。
 - 結合スモーク：取り込み後のデータで okuninushi を起動し、移行ユーザーでログインしてプロジェクト・チケット・Wiki・リポジトリ・KB（カテゴリと記事本文）が画面で見えることを確認。SVN も同様に、変換→取り込み→リポジトリ画面とブランチ一覧を確認（`tests/migration_check.py`）。同期伝播も同スイートで確認します（移行元だけの変更が伝播する／ローカル編集した行は競合になって残る／未変更行の削除は伝播する／ローカル変更行は削除伝播でも消えない／再実行で変わらない冪等性）。
 - `tests/run_all.sh` の `migration` スイートとして組み込み済みです。

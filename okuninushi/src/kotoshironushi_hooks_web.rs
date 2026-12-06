@@ -589,6 +589,7 @@ pub async fn deliveries_page(state: AppState, req: Request) -> Response {
         "webhook.delivery.title",
         &[("name", &hook.name)],
     );
+    let mut sidebar: Option<String> = None;
     let body = match &scope.project {
         Some(project) => {
             let crumbs = web::project_crumbs(
@@ -601,8 +602,8 @@ pub async fn deliveries_page(state: AppState, req: Request) -> Response {
                 ],
             );
             // resolve_scope has already verified the admin role.
-            let tabs = web::project_tabs(&state, &lang, project, "admin", "settings");
-            format!("{crumbs}{tabs}<h1>{}</h1>{}", esc(&heading), table)
+            sidebar = Some(web::project_sidebar(&state, &lang, project, "admin", "settings"));
+            format!("{crumbs}<h1>{}</h1>{}", esc(&heading), table)
         }
         None => {
             let crumbs = web::root_crumbs(
@@ -615,7 +616,10 @@ pub async fn deliveries_page(state: AppState, req: Request) -> Response {
             format!("{}<h1>{}</h1>{}", crumbs, esc(&heading), table)
         }
     };
-    web::page(&heading, Some(&scope.user), &csrf, &body)
+    match sidebar {
+        Some(sidebar) => web::page_project(&heading, Some(&scope.user), &csrf, &body, sidebar),
+        None => web::page(&heading, Some(&scope.user), &csrf, &body),
+    }
 }
 
 pub async fn delivery_redeliver(state: AppState, req: Request) -> Response {

@@ -269,8 +269,9 @@ def main() -> int:
         check("header: display==login shows the login once",
               '<span class="user-name">admin</span>' in dash
               and "admin (admin)" not in dash)
-        check("sidebar: display==login shows the login once",
-              '<span class="side-user-name">admin</span>' in dash)
+        check("global menu: display==login shows the login once",
+              '<span class="global-user-name">admin</span>' in dash
+              and 'id="global-menu"' in dash)
 
         boss = login_client(port, "boss", BOSS_PW)
         _, _, dash = boss.get("/")

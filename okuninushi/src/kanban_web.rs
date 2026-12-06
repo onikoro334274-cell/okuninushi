@@ -199,13 +199,35 @@ fn render_board(
     )
 }
 
+/// Parse repeated parameter values into ids, dropping values
+/// that are not numbers and duplicates (order is preserved).
+fn parse_id_list<'a>(values: impl Iterator<Item = &'a str>) -> Vec<i64> {
+    let mut out: Vec<i64> = Vec::new();
+    for v in values {
+        if let Ok(id) = v.parse::<i64>() {
+            if !out.contains(&id) {
+                out.push(id);
+            }
+        }
+    }
+    out
+}
+
+/// Visible row count of a multi-select filter control.
+fn multi_size(count: usize) -> usize {
+    count.clamp(2, 6)
+}
+
 fn filter_from(req: &Request, with_assignee: bool) -> db::IssueFilter {
-    let parse = |name: &str| req.query_get(name).and_then(|v| v.parse::<i64>().ok());
     db::IssueFilter {
-        status_id: None,
-        tracker_id: parse("tracker"),
-        assignee_id: if with_assignee { parse("assignee") } else { None },
-        priority: parse("priority"),
+        status_ids: Vec::new(),
+        tracker_ids: parse_id_list(req.query_all("tracker").into_iter()),
+        assignee_ids: if with_assignee {
+            parse_id_list(req.query_all("assignee").into_iter())
+        } else {
+            Vec::new()
+        },
+        priorities: parse_id_list(req.query_all("priority").into_iter()),
     }
 }
 
@@ -216,10 +238,9 @@ fn filter_form(
     trackers: &[db::Tracker],
     members: Option<&[(i64, String, String, String)]>,
 ) -> String {
-    let all_opt = format!("<option value=\"\">{}</option>", i18n::t(lang, "common.all"));
-    let mut tracker_opts = all_opt.clone();
+    let mut tracker_opts = String::new();
     for t in trackers {
-        let sel = if filter.tracker_id == Some(t.id) { " selected" } else { "" };
+        let sel = if filter.tracker_ids.contains(&t.id) { " selected" } else { "" };
         tracker_opts.push_str(&format!(
             "<option value=\"{}\"{}>{}</option>",
             t.id,
@@ -229,9 +250,9 @@ fn filter_form(
     }
     let mut assignee_html = String::new();
     if let Some(members) = members {
-        let mut opts = all_opt.clone();
+        let mut opts = String::new();
         for (uid, login, display, _r) in members {
-            let sel = if filter.assignee_id == Some(*uid) { " selected" } else { "" };
+            let sel = if filter.assignee_ids.contains(uid) { " selected" } else { "" };
             opts.push_str(&format!(
                 "<option value=\"{}\"{}>{}</option>",
                 uid,
@@ -240,14 +261,15 @@ fn filter_form(
             ));
         }
         assignee_html = format!(
-            "<label>{} <select name=\"assignee\">{}</select></label> ",
+            "<label>{} <select name=\"assignee\" multiple size=\"{}\">{}</select></label> ",
             i18n::t(lang, "common.assignee"),
+            multi_size(members.len()),
             opts
         );
     }
-    let mut priority_opts = all_opt;
+    let mut priority_opts = String::new();
     for p in 1..=4 {
-        let sel = if filter.priority == Some(p) { " selected" } else { "" };
+        let sel = if filter.priorities.contains(&p) { " selected" } else { "" };
         priority_opts.push_str(&format!(
             "<option value=\"{}\"{}>{}</option>",
             p,
@@ -256,12 +278,13 @@ fn filter_form(
         ));
     }
     format!(
-        "<form method=\"get\" class=\"filters\" action=\"{}\">{}<label>{} <select name=\"tracker\">{}</select></label> \
-         <label>{} <select name=\"priority\">{}</select></label> \
+        "<form method=\"get\" class=\"filters\" action=\"{}\">{}<label>{} <select name=\"tracker\" multiple size=\"{}\">{}</select></label> \
+         <label>{} <select name=\"priority\" multiple size=\"4\">{}</select></label> \
          <button type=\"submit\">{}</button></form>",
         esc(action),
         assignee_html,
         i18n::t(lang, "common.tracker"),
+        multi_size(trackers.len()),
         tracker_opts,
         i18n::t(lang, "common.priority"),
         priority_opts,
@@ -347,12 +370,11 @@ pub async fn board_page(state: AppState, req: Request) -> Response {
             format!("/{}/board", ctx.project.key),
         )],
     );
-    let tabs = crate::web::project_tabs(&state, &lang, &ctx.project, &ctx.role, "board");
+    let sidebar = crate::web::project_sidebar(&state, &lang, &ctx.project, &ctx.role, "board");
     let body = format!(
-        "{}{}<h1>{}</h1>{}{}\
+        "{}<h1>{}</h1>{}{}\
          <input type=\"hidden\" id=\"kb-csrf\" value=\"{}\">{}",
         crumbs,
-        tabs,
         esc(&i18n::tf(
             &lang,
             "board.heading",
@@ -364,7 +386,7 @@ pub async fn board_page(state: AppState, req: Request) -> Response {
         board
     );
     let title = i18n::t(&lang, "board.title");
-    web::page(&title, Some(&ctx.user), &ctx.csrf, &body)
+    web::page_project(&title, Some(&ctx.user), &ctx.csrf, &body, sidebar)
 }
 
 pub async fn set_wip_submit(state: AppState, req: Request) -> Response {
@@ -492,8 +514,8 @@ pub async fn my_board_page(state: AppState, req: Request) -> Response {
     let cards: Vec<Card> = assigned
         .into_iter()
         .filter(|(_, _, i)| {
-            filter.tracker_id.map(|t| t == i.tracker_id).unwrap_or(true)
-                && filter.priority.map(|p| p == i.priority).unwrap_or(true)
+            (filter.tracker_ids.is_empty() || filter.tracker_ids.contains(&i.tracker_id))
+                && (filter.priorities.is_empty() || filter.priorities.contains(&i.priority))
         })
         .map(|(key, _name, i)| Card {
             assignee_label: user_label(&conn, i.assignee_id),

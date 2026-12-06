@@ -58,8 +58,23 @@ ISO 8601（UTC、`...Z`）の併記フィールド（`*_at_iso`）を返しま�
 
 ### GET /api/v1/projects/:key/issues
 
-プロジェクトのチケット一覧。クエリで絞り込みできます
-（`status`、`tracker`、`priority`、`assignee` など）。
+プロジェクトのチケット一覧。クエリで絞り込みできます。
+
+| パラメータ | 備考 |
+|---|---|
+| `status_id` | 状態ID |
+| `tracker_id` | トラッカーID |
+| `assignee_id` | 担当者ID |
+| `priority` | 優先度（1〜4） |
+| `assignee=me` | 呼び出し本人を担当者条件に加える |
+| `subject~` | 件名の部分一致 |
+
+各パラメータは繰り返し指定できます
+（例：`?status_id=1&status_id=3`）。同じパラメータの複数値は
+OR条件（いずれかに一致すれば残る）、パラメータどうしはAND条件に
+なります。数値に解釈できない値は無視されます。`assignee=me` を
+`assignee_id` と併せて指定した場合は和集合になります（本人が
+担当者集合に加わります）。
 
 ### POST /api/v1/projects/:key/issues
 

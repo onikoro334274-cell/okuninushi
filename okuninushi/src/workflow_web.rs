@@ -22,7 +22,7 @@ use kunitokotachi::{Request, Response};
 use crate::futsunushi;
 use crate::db::{self, User};
 use crate::i18n;
-use crate::web::{csrf_field, error_summary, esc, field, field_error, forbidden, load_project_for, not_found, page, redirect, require_user, user_label_text, FormError};
+use crate::web::{csrf_field, error_summary, esc, field, field_error, forbidden, load_project_for, not_found, page_project, redirect, require_user, user_label_text, FormError};
 use crate::AppState;
 
 struct Ctx {
@@ -286,9 +286,9 @@ pub(crate) fn workflow_page_inner(
     // The workflow page is project administration: it is reached
     // from the project settings page and highlights the Settings
     // tab.
-    let tabs = crate::web::project_tabs(state, lang, &ctx.project, "admin", "settings");
+    let sidebar = crate::web::project_sidebar(state, lang, &ctx.project, "admin", "settings");
     let body = format!(
-        "{}{}<h1>{}</h1><p>{}</p>{}\
+        "{}<h1>{}</h1><p>{}</p>{}\
          <h2>{}</h2><div class=\"tbl-wrap\"><table>{}</table></div>\
          <form method=\"post\" action=\"/{}/workflow/trackers\">{}\
          <p><label>{} <input id=\"field-tracker_name\" name=\"name\" required value=\"{}\"></label>{} \
@@ -301,7 +301,6 @@ pub(crate) fn workflow_page_inner(
          <p>{}</p>\
          <h2>{}</h2>{}{}{fill}{templates}",
         crumbs,
-        tabs,
         i18n::t(lang, "workflow.title"),
         i18n::t(lang, "workflow.note"),
         error_summary(lang, &wf.errors),
@@ -331,7 +330,7 @@ pub(crate) fn workflow_page_inner(
         templates = templates_section
     );
     let title = i18n::t(lang, "workflow.title");
-    let mut resp = page(&title, Some(&ctx.user), &csrf, &body);
+    let mut resp = page_project(&title, Some(&ctx.user), &csrf, &body, sidebar);
     resp.status = status;
     resp
 }

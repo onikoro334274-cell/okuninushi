@@ -1,6 +1,7 @@
 //! A tiny, safe Markdown subset renderer for issue descriptions and
 //! comments: headings, paragraphs, unordered/ordered lists, fenced code
-//! blocks, inline code, bold and http(s) links. All input is HTML-escaped
+//! blocks, inline code, bold, images and http(s) or root-relative
+//! links. All input is HTML-escaped
 //! first, so raw HTML in the source can never reach the page.
 //!
 //! With a `LinkCtx` the renderer also resolves Redmine-style
@@ -39,6 +40,19 @@ fn render_inline(raw: &str, ctx: Option<&LinkCtx>) -> String {
         }
     }
     out
+}
+
+/// Whether an (already escaped) link or image target may be rendered:
+/// http(s) URLs and root-relative URLs (`/…`, but not the
+/// protocol-relative `//…`) only, with no quote or space that could
+/// break out of the attribute. Everything else (`javascript:`,
+/// `data:`, plain relative paths, …) stays literal text.
+fn allowed_url(url: &str) -> bool {
+    (url.starts_with("http://")
+        || url.starts_with("https://")
+        || (url.starts_with('/') && !url.starts_with("//")))
+        && !url.contains('"')
+        && !url.contains(' ')
 }
 
 /// Undo the entities `esc` produces (for looking up link targets, whose
@@ -150,17 +164,31 @@ fn render_inline_linked(escaped: &str, ctx: &LinkCtx) -> String {
                 }
             }
         }
-        // [text](https://...)
+        // ![alt](url) — an image, unless the target is not an
+        // allowed URL. `![[` was handled above as an attachment
+        // embed and never reaches this branch.
+        if bytes[i] == b'!' && s[i..].starts_with("![") && !s[i..].starts_with("![[") {
+            if let Some(close_bracket) = s[i + 1..].find("](") {
+                let text_end = i + 1 + close_bracket;
+                if let Some(close_paren) = s[text_end + 2..].find(')') {
+                    let url = &s[text_end + 2..text_end + 2 + close_paren];
+                    let alt = &s[i + 2..text_end];
+                    if allowed_url(url) {
+                        out.push_str(&format!("<img src=\"{}\" alt=\"{}\">", url, alt));
+                        i = text_end + 2 + close_paren + 1;
+                        continue;
+                    }
+                }
+            }
+        }
+        // [text](https://...) or [text](/root-relative)
         if bytes[i] == b'[' {
             if let Some(close_bracket) = s[i..].find("](") {
                 let text_end = i + close_bracket;
                 if let Some(close_paren) = s[text_end + 2..].find(')') {
                     let url = &s[text_end + 2..text_end + 2 + close_paren];
                     let text = &s[i + 1..text_end];
-                    if (url.starts_with("http://") || url.starts_with("https://"))
-                        && !url.contains('"')
-                        && !url.contains(' ')
-                    {
+                    if allowed_url(url) {
                         out.push_str(&format!("<a href=\"{}\">{}</a>", url, text));
                         i = text_end + 2 + close_paren + 1;
                         continue;
@@ -220,16 +248,30 @@ fn replace_links(s: &str) -> String {
     let bytes = s.as_bytes();
     let mut i = 0;
     while i < bytes.len() {
+        // ![alt](url) — an image, unless the target is not an
+        // allowed URL. `![[` is not an image in this syntax and
+        // stays literal.
+        if bytes[i] == b'!' && s[i..].starts_with("![") && !s[i..].starts_with("![[") {
+            if let Some(close_bracket) = s[i + 1..].find("](") {
+                let text_end = i + 1 + close_bracket;
+                if let Some(close_paren) = s[text_end + 2..].find(')') {
+                    let url = &s[text_end + 2..text_end + 2 + close_paren];
+                    let alt = &s[i + 2..text_end];
+                    if allowed_url(url) {
+                        out.push_str(&format!("<img src=\"{}\" alt=\"{}\">", url, alt));
+                        i = text_end + 2 + close_paren + 1;
+                        continue;
+                    }
+                }
+            }
+        }
         if bytes[i] == b'[' {
             if let Some(close_bracket) = s[i..].find("](") {
                 let text_end = i + close_bracket;
                 if let Some(close_paren) = s[text_end + 2..].find(')') {
                     let url = &s[text_end + 2..text_end + 2 + close_paren];
                     let text = &s[i + 1..text_end];
-                    if (url.starts_with("http://") || url.starts_with("https://"))
-                        && !url.contains('"')
-                        && !url.contains(' ')
-                    {
+                    if allowed_url(url) {
                         out.push_str(&format!("<a href=\"{}\">{}</a>", url, text));
                         i = text_end + 2 + close_paren + 1;
                         continue;
@@ -488,8 +530,76 @@ mod tests {
     fn non_http_links_are_not_linked() {
         let out = render_markdown("[x](javascript:alert(1))");
         assert!(!out.contains("href=\"javascript:"), "out: {out}");
-        let out = render_markdown("[x](/relative/path)");
+        // Plain relative paths and protocol-relative URLs are
+        // not linked either; only root-relative ones are.
+        let out = render_markdown("[x](relative/path)");
         assert!(!out.contains("<a href"), "out: {out}");
+        let out = render_markdown("[x](//example.com/path)");
+        assert!(!out.contains("<a href"), "out: {out}");
+    }
+
+    #[test]
+    fn root_relative_links_are_linked() {
+        assert_eq!(
+            render_markdown("[x](/relative/path)"),
+            "<p><a href=\"/relative/path\">x</a></p>"
+        );
+        let out = render_markdown_linked("[x](/demo/tree)", &ctx());
+        assert!(out.contains("<a href=\"/demo/tree\">x</a>"), "out: {out}");
+        // Protocol-relative stays unlinked in the linked path too.
+        let out = render_markdown_linked("[x](//example.com/path)", &ctx());
+        assert!(!out.contains("<a href"), "out: {out}");
+    }
+
+    #[test]
+    fn images_render_for_allowed_urls() {
+        assert_eq!(
+            render_markdown("![alt](https://example.com/a.png)"),
+            "<p><img src=\"https://example.com/a.png\" alt=\"alt\"></p>"
+        );
+        assert_eq!(
+            render_markdown("![alt](/img/a.png)"),
+            "<p><img src=\"/img/a.png\" alt=\"alt\"></p>"
+        );
+        let out = render_markdown_linked("![alt](/img/a.png)", &ctx());
+        assert!(out.contains("<img src=\"/img/a.png\" alt=\"alt\">"), "out: {out}");
+        let out = render_markdown_linked("![alt](https://example.com/a.png)", &ctx());
+        assert!(
+            out.contains("<img src=\"https://example.com/a.png\" alt=\"alt\">"),
+            "out: {out}"
+        );
+    }
+
+    #[test]
+    fn dangerous_urls_are_not_links_or_images() {
+        for src in [
+            "[x](javascript:alert(1))",
+            "![x](javascript:alert(1))",
+            "[x](data:text/html;base64,AAAA)",
+            "![x](data:image/png;base64,AAAA)",
+            "![x](//example.com/a.png)",
+        ] {
+            let out = render_markdown(src);
+            assert!(!out.contains("<a href"), "src: {src} out: {out}");
+            assert!(!out.contains("<img"), "src: {src} out: {out}");
+            let out = render_markdown_linked(src, &ctx());
+            assert!(!out.contains("<a href"), "src: {src} out: {out}");
+            assert!(!out.contains("<img"), "src: {src} out: {out}");
+        }
+    }
+
+    #[test]
+    fn attachment_embed_syntax_is_not_an_image_link() {
+        // `![[name]]` keeps resolving as a wiki attachment embed
+        // in the linked path and stays literal in the plain path.
+        let out = render_markdown_linked("![[img.png]]", &ctx());
+        assert!(
+            out.contains("<img src=\"/demo/wiki/Home/attachments/7\" alt=\"img.png\">"),
+            "out: {out}"
+        );
+        let out = render_markdown("![[img.png]]");
+        assert!(out.contains("![[img.png]]"), "out: {out}");
+        assert!(!out.contains("<img"), "out: {out}");
     }
 
     #[test]

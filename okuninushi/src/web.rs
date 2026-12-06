@@ -9,7 +9,7 @@
 //! `(AppState, kunitokotachi::Request)` and returns `kunitokotachi::Response`.
 
 use kunitokotachi::{Headers, Request, Response};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use crate::futsunushi;
 use crate::db::{self, Project, Repository, User};
@@ -178,13 +178,13 @@ pub(crate) fn project_crumbs(
     crumbs_html(lang, items)
 }
 
-/// The numbers and landing target the project tab bar needs:
+/// The numbers and landing target the project sidebar needs:
 /// the open issue count, the project-wide open PR count, and
-/// where the Repositories tab lands (the first repository, like
+/// where the Repositories item lands (the first repository, like
 /// GitLab's Code → Repository; the overview's repository table
 /// anchor while the project has none). Computed from a held
 /// connection so callers that already hold the DB lock can build
-/// the tab bar without re-locking.
+/// the sidebar without re-locking.
 pub(crate) fn project_tab_data(
     conn: &db::Connection,
     project: &Project,
@@ -206,24 +206,17 @@ pub(crate) fn project_tab_data(
     (open_issues, open_prs, repos_href)
 }
 
-/// The project section tab bar follows Primer UnderlineNav and
-/// the Redmine project menu. It is shared across project pages:
-/// one row sits directly under the breadcrumb trail on
-/// every project page. Order follows the work flow — overview,
-/// issues, board, gantt, repositories, wiki, knowledge base,
-/// time — with Settings last and shown to project admins only
-/// (Redmine keeps Settings last and permission-gated). The
-/// current section is bold with an accent underline and carries
+/// Project sidebar navigation: the project name as a heading
+/// linking to the project overview, followed by the section
+/// items in work-flow order, rendered as a vertical `nav.pnav`
+/// for the layout sidebar. The current section carries
 /// `aria-current="page"`. Issues and Repositories carry counter
-/// pills (Primer CounterLabel): open issues on Issues, and the
-/// open PR total on Repositories — pull requests are
-/// per-repository in Okuninushi (there is no project-wide PR list to
-/// land on), so like GitLab's Code group they live under the
-/// Repositories tab, and every repository / PR page highlights
-/// it. `active` is one of "overview" / "issues" / "board" /
+/// pills: open issues on Issues, and the open PR total on
+/// Repositories. Settings is shown to project admins only.
+/// `active` is one of "overview" / "issues" / "board" /
 /// "gantt" / "repos" / "wiki" / "kb" / "time" / "settings", or
 /// "" for pages that belong to no section (search).
-pub(crate) fn project_tabs_html(
+pub(crate) fn project_sidebar_html(
     lang: &str,
     project: &Project,
     role: &str,
@@ -252,9 +245,14 @@ pub(crate) fn project_tabs_html(
         )
     };
     let mut out = format!(
-        "<nav class=\"ptabs\" aria-label=\"{}\">",
-        esc(&i18n::t(lang, "nav.project_menu"))
+        "<div class=\"pnav-head\"><a href=\"/{}\">{}</a></div>",
+        key,
+        esc(&project.name)
     );
+    out.push_str(&format!(
+        "<nav class=\"pnav\" aria-label=\"{}\">",
+        esc(&i18n::t(lang, "nav.project_menu"))
+    ));
     out.push_str(&item(
         "overview",
         &format!("/{key}"),
@@ -291,7 +289,12 @@ pub(crate) fn project_tabs_html(
         i18n::t(lang, "project.repos"),
         Some(open_prs),
     ));
-    out.push_str(&item("wiki", &format!("/{key}/wiki"), "Wiki".to_string(), None));
+    out.push_str(&item(
+        "wiki",
+        &format!("/{key}/wiki"),
+        "Wiki".to_string(),
+        None,
+    ));
     out.push_str(&item(
         "kb",
         &format!("/{key}/kb"),
@@ -316,11 +319,11 @@ pub(crate) fn project_tabs_html(
     out
 }
 
-/// `project_tabs_html` with the counts gathered under a fresh
+/// `project_sidebar_html` with the counts gathered under a fresh
 /// lock. Callers already holding the DB lock must use
-/// `project_tab_data` + `project_tabs_html` instead (the lock is
+/// `project_tab_data` + `project_sidebar_html` instead (the lock is
 /// not reentrant).
-pub(crate) fn project_tabs(
+pub(crate) fn project_sidebar(
     state: &AppState,
     lang: &str,
     project: &Project,
@@ -331,7 +334,7 @@ pub(crate) fn project_tabs(
         let conn = state.db.lock().unwrap();
         project_tab_data(&conn, project)
     };
-    project_tabs_html(
+    project_sidebar_html(
         lang,
         project,
         role,
@@ -347,11 +350,27 @@ fn layout(title: &str, user: Option<&User>, csrf: &str, body: &str) -> String {
 }
 
 fn layout_in(lang: &str, title: &str, user: Option<&User>, csrf: &str, body: &str) -> String {
+    layout_inner(lang, title, user, csrf, body, None)
+}
+
+/// Layout with an explicit sidebar content override: when
+/// `sidebar_nav` is given it replaces the default sidebar's inner
+/// content inside the same `aside.sidebar#sidenav` shell (used by
+/// `page_project` with the `project_sidebar` navigation). The
+/// header, global menu and content area are unchanged.
+fn layout_inner(
+    lang: &str,
+    title: &str,
+    user: Option<&User>,
+    csrf: &str,
+    body: &str,
+    sidebar_nav: Option<String>,
+) -> String {
     // GitLab-style chrome: dark top header, light left sidebar,
     // content area. All styling lives in the external stylesheet
     // (/assets/app.css, see assets.rs) — no <style> block here, so
     // the CSP needs no inline-style allowance for the design.
-    let (topbar_right, sidebar) = match user {
+    let (topbar_right, sidebar, global_menu) = match user {
         Some(u) => {
             // Notification center link with the unread
             // count as a pill; the count rides on the User row the
@@ -381,7 +400,7 @@ fn layout_in(lang: &str, title: &str, user: Option<&User>, csrf: &str, body: &st
             );
             let admin_link = if u.is_admin {
                 format!(
-                    "<hr class=\"side-sep\"><a href=\"/admin/users\">{}</a>\
+                    "<hr class=\"global-sep\"><a href=\"/admin/users\">{}</a>\
                      <a href=\"/admin/theme\">{}</a>\
                      <a href=\"/admin/holidays\">{}</a>\
                      <a href=\"/admin/runners\">{}</a>\
@@ -401,39 +420,64 @@ fn layout_in(lang: &str, title: &str, user: Option<&User>, csrf: &str, body: &st
             } else {
                 String::new()
             };
-            // The side-user block duplicates the topbar's user name
-            // and logout inside the collapsible panel: at narrow
-            // widths the topbar right side is hidden (CSS) and the
-            // panel becomes the single home for navigation and user
-            // actions (the GitHub global-header aggregation
-            // pattern). It is only displayed in that mode.
-            let side = format!(
-                "<aside class=\"sidebar\" id=\"sidenav\"><nav>\
-                 <div class=\"side-user\"><span class=\"side-user-name\">{}</span>\
-                 <form method=\"post\" action=\"/logout\" class=\"inline-form\">\
-                 <input type=\"hidden\" name=\"csrf_token\" value=\"{}\">\
-                 <button type=\"submit\">{}</button></form></div>\
-                 <hr class=\"side-sep\">\
-                 <a href=\"/\">{}</a>\
-                 <a href=\"/my/board\">{}</a>\
-                 <a href=\"/notifications\">{}</a>\
-                 <hr class=\"side-sep\">\
+            // Global menu: the dropdown panel opened from the
+            // header hamburger button. It aggregates the
+            // user-level destinations (settings, tokens, keys,
+            // admin links and logout) that used to live in the
+            // sidebar, so the sidebar itself only carries the
+            // primary navigation (or, on project pages, the
+            // project navigation supplied by the caller).
+            let global_notif = if u.unread_notifications > 0 {
+                format!(
+                    "<a href=\"/notifications\">{} \
+                     <span class=\"kb-count\">{}</span></a>",
+                    i18n::t(lang, "nav.notifications"),
+                    u.unread_notifications
+                )
+            } else {
+                format!(
+                    "<a href=\"/notifications\">{}</a>",
+                    i18n::t(lang, "nav.notifications")
+                )
+            };
+            let global_menu = format!(
+                "<div class=\"global-menu\" id=\"global-menu\" hidden>\
+                 <div class=\"global-user\"><span class=\"global-user-name\">{}</span></div>\
+                 <nav><a href=\"/\">{}</a>\
+                 <a href=\"/my/board\">{}</a>{}\
+                 <hr class=\"global-sep\">\
                  <a href=\"/settings\">{}</a>\
                  <a href=\"/settings/tokens\">{}</a>\
                  <a href=\"/settings/keys\">{}</a>{}\
-                 </nav></aside>",
+                 <hr class=\"global-sep\">\
+                 <form method=\"post\" action=\"/logout\" class=\"inline-form\">\
+                 <input type=\"hidden\" name=\"csrf_token\" value=\"{}\">\
+                 <button type=\"submit\">{}</button></form></nav></div>",
                 esc(&user_label_text(&u.display_name, &u.login)),
-                esc(csrf),
-                i18n::t(lang, "nav.logout"),
                 i18n::t(lang, "nav.projects"),
                 i18n::t(lang, "nav.my_board"),
-                i18n::t(lang, "nav.notifications"),
+                global_notif,
                 i18n::t(lang, "nav.settings"),
                 i18n::t(lang, "nav.tokens"),
                 i18n::t(lang, "nav.keys"),
-                admin_link
+                admin_link,
+                esc(csrf),
+                i18n::t(lang, "nav.logout")
             );
-            (right, side)
+            let side = match sidebar_nav {
+                Some(nav) => format!("<aside class=\"sidebar\" id=\"sidenav\">{}</aside>", nav),
+                None => format!(
+                    "<aside class=\"sidebar\" id=\"sidenav\"><nav>\
+                     <a href=\"/\">{}</a>\
+                     <a href=\"/my/board\">{}</a>\
+                     <a href=\"/notifications\">{}</a>\
+                     </nav></aside>",
+                    i18n::t(lang, "nav.projects"),
+                    i18n::t(lang, "nav.my_board"),
+                    i18n::t(lang, "nav.notifications")
+                ),
+            };
+            (right, side, global_menu)
         }
         None => (
             format!(
@@ -441,6 +485,10 @@ fn layout_in(lang: &str, title: &str, user: Option<&User>, csrf: &str, body: &st
                 i18n::t(lang, "nav.login"),
                 i18n::t(lang, "nav.register")
             ),
+            match sidebar_nav {
+                Some(nav) => format!("<aside class=\"sidebar\" id=\"sidenav\">{}</aside>", nav),
+                None => String::new(),
+            },
             String::new(),
         ),
     };
@@ -455,17 +503,17 @@ fn layout_in(lang: &str, title: &str, user: Option<&User>, csrf: &str, body: &st
         ),
         None => String::new(),
     };
-    // Hamburger toggle (GitLab Super Sidebar pattern): one button
-    // in the header collapses the sidebar on desktop and opens the
-    // aggregated menu panel at narrow widths. The behavior lives in
-    // /assets/nav.js (external file, CSP unchanged); without JS the
-    // sidebar simply stays visible.
+    // Hamburger toggle: one button in the header opens and
+    // closes the global menu panel (#global-menu). The behavior
+    // lives in /assets/nav.js (external file, CSP unchanged);
+    // without JS the panel stays hidden and the sidebar and
+    // topbar remain the navigation.
     let menu_label = esc(&i18n::t(lang, "nav.menu"));
     let (toggle, body_class, nav_script) = if user.is_some() {
         (
             format!(
                 "<button type=\"button\" class=\"nav-toggle\" id=\"nav-toggle\" \
-                 aria-expanded=\"true\" aria-controls=\"sidenav\" \
+                 aria-expanded=\"false\" aria-controls=\"global-menu\" \
                  aria-label=\"{0}\" title=\"{0}\">\
                  <svg viewBox=\"0 0 16 16\" width=\"18\" height=\"18\" aria-hidden=\"true\" focusable=\"false\">\
                  <path d=\"M2 4h12M2 8h12M2 12h12\" stroke=\"currentColor\" stroke-width=\"1.6\" \
@@ -519,7 +567,7 @@ fn layout_in(lang: &str, title: &str, user: Option<&User>, csrf: &str, body: &st
          <meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">\
          <title>{} · Okuninushi</title><link rel=\"stylesheet\" href=\"/assets/app.css\">{}</head>\
          <body{}><a class=\"skip-link\" href=\"#main\">{}</a><header class=\"topbar\">{}<a class=\"brand\" href=\"/\">Okuninushi</a>\
-         <div class=\"topbar-right\">{}</div></header>\
+         <div class=\"topbar-right\">{}</div></header>{}\
          <div class=\"shell\">{}<main class=\"content\" id=\"main\">{}</main></div>{}{}</body></html>",
         esc(lang),
         esc(title),
@@ -528,6 +576,7 @@ fn layout_in(lang: &str, title: &str, user: Option<&User>, csrf: &str, body: &st
         esc(&i18n::t(lang, "nav.skip_to_content")),
         toggle,
         topbar_right,
+        global_menu,
         sidebar,
         body,
         kbd_help,
@@ -543,6 +592,27 @@ pub(crate) fn page(title: &str, user: Option<&User>, csrf: &str, body: &str) -> 
 /// pages, where the language comes from Accept-Language negotiation).
 pub(crate) fn page_in(lang: &str, title: &str, user: Option<&User>, csrf: &str, body: &str) -> Response {
     Response::html(layout_in(lang, title, user, csrf, body))
+}
+
+/// Like `page`, but with the layout sidebar replaced by project
+/// navigation. Callers build `sidebar_nav` with `project_sidebar`
+/// and pass it in, e.g.
+/// `page_project(title, Some(&user), &csrf, &body, project_sidebar(state, lang, &project, &role, "issues"))`.
+pub(crate) fn page_project(
+    title: &str,
+    user: Option<&User>,
+    csrf: &str,
+    body: &str,
+    sidebar_nav: String,
+) -> Response {
+    Response::html(layout_inner(
+        &lang_of(user),
+        title,
+        user,
+        csrf,
+        body,
+        Some(sidebar_nav),
+    ))
 }
 
 pub(crate) fn redirect(to: &str) -> Response {
@@ -1822,7 +1892,7 @@ pub async fn project_page(state: AppState, req: Request) -> Response {
         Some(r) => format!("/{}/{}", key, r.name),
         None => format!("/{key}#repos"),
     };
-    let tabs = project_tabs_html(
+    let sidebar = project_sidebar_html(
         lang,
         &project,
         &role,
@@ -1833,7 +1903,7 @@ pub async fn project_page(state: AppState, req: Request) -> Response {
     );
     let crumbs = project_crumbs(lang, &project, vec![]);
     let body = format!(
-        "{crumbs}{tabs}<h1>{}（{}）</h1><p>{}</p>{stats}\
+        "{crumbs}<h1>{}（{}）</h1><p>{}</p>{stats}\
          <form method=\"get\" action=\"/{}/search\"><p>\
          <input name=\"q\" placeholder=\"{}\" size=\"30\" aria-label=\"{}\"> \
          <button type=\"submit\">{}</button></p></form>\
@@ -1846,13 +1916,12 @@ pub async fn project_page(state: AppState, req: Request) -> Response {
         i18n::t(lang, "common.search"),
         i18n::t(lang, "common.search"),
         crumbs = crumbs,
-        tabs = tabs,
         stats = stats,
         repos_section = repos_section,
         recent_section = recent_section,
         members_section = members_section
     );
-    page(&project.name.clone(), Some(&user), &csrf, &body)
+    page_project(&project.name.clone(), Some(&user), &csrf, &body, sidebar)
 }
 
 /// Project settings: the admin forms
@@ -1913,7 +1982,7 @@ pub(crate) fn project_settings_page_inner(
             format!("/{}/settings", project.key),
         )],
     );
-    let tabs = project_tabs(&state, lang, &project, &role, "settings");
+    let sidebar = project_sidebar(&state, lang, &project, &role, "settings");
     let checked = |on: bool| if on { " checked" } else { "" };
     let plugins_section = crate::sarutahiko::settings_section(&state, &project, lang, &csrf);
     // Project-scope issue templates: the project's own
@@ -2006,7 +2075,7 @@ pub(crate) fn project_settings_page_inner(
     let webhooks_section =
         crate::kotoshironushi_hooks_web::section(state, &project, lang, &csrf, &hook);
     let body = format!(
-        "{crumbs}{tabs}<h1>{}</h1>\
+        "{crumbs}<h1>{}</h1>\
          <h2 id=\"repo-create\">{}</h2><form method=\"post\" action=\"/{}/repos\">{}\
          <p><label>{}<br><input name=\"name\" required></label> \
          <button type=\"submit\">{}</button></p></form>\
@@ -2052,7 +2121,6 @@ pub(crate) fn project_settings_page_inner(
         esc(&key),
         i18n::t(lang, "workflow.title"),
         crumbs = crumbs,
-        tabs = tabs,
         plugins_section = plugins_section,
         templates_section = templates_section,
         pr_template_section = pr_template_section,
@@ -2061,7 +2129,7 @@ pub(crate) fn project_settings_page_inner(
         automation_section = automation_section,
         webhooks_section = webhooks_section
     );
-    let mut resp = page(&i18n::t(lang, "nav.settings"), Some(&user), &csrf, &body);
+    let mut resp = page_project(&i18n::t(lang, "nav.settings"), Some(&user), &csrf, &body, sidebar);
     resp.status = status_code;
     resp
 }
@@ -2490,81 +2558,351 @@ fn branch_switch(ctx: &RepoCtx, refname: &str, action: &str, path: Option<&str>)
     )
 }
 
-fn repo_header(ctx: &RepoCtx, refname: &str, switch_action: &str, switch_path: Option<&str>) -> String {
-    let lang = &ctx.user.locale;
-    // Tag list link: only when the repository
-    // actually has tags — a tagless repository shows no extra UI.
-    let tags_link = if git_ops::list_tags(&ctx.disk).is_empty() {
-        String::new()
+/// The (HTTPS, SSH) clone URLs for one repository, as shown in
+/// the clone popover. The HTTPS URL keeps the request's Host
+/// header verbatim (port included) and uses the https scheme
+/// only when the request effectively arrived over HTTPS; the
+/// SSH URL drops the port from the host and uses the plain
+/// `git@host:path` form for the standard port 22, the explicit
+/// `ssh://git@host:port/path` form otherwise. A missing Host
+/// header falls back to "localhost".
+fn clone_urls(state: &AppState, req: &Request, key: &str, repo: &str) -> (String, String) {
+    let host = req
+        .headers
+        .get("host")
+        .map(|h| h.trim())
+        .filter(|h| !h.is_empty())
+        .unwrap_or("localhost");
+    let scheme = if futsunushi::request_is_https(state, req) {
+        "https"
+    } else {
+        "http"
+    };
+    let https_url = format!("{scheme}://{host}/{key}/{repo}.git");
+    // Strip the port from the host for SSH: a bracketed IPv6
+    // literal keeps its brackets, a plain host keeps the part
+    // before the first ':'.
+    let ssh_host = if host.starts_with('[') {
+        match host.find(']') {
+            Some(end) => &host[..=end],
+            None => host,
+        }
+    } else {
+        host.split(':').next().unwrap_or(host)
+    };
+    let ssh_url = if state.config.ssh_port == 22 {
+        format!("git@{ssh_host}:{key}/{repo}.git")
     } else {
         format!(
-            " · <a href=\"/{}/{}/tags\">{}</a>",
-            esc(&ctx.project.key),
-            esc(&ctx.repo.name),
-            i18n::t(lang, "repo.tags")
+            "ssh://git@{ssh_host}:{}/{key}/{repo}.git",
+            state.config.ssh_port
         )
     };
-    let delete_link = if ctx.role == "admin" {
+    (https_url, ssh_url)
+}
+
+/// The repository section navigation (underline tabs): tree,
+/// commit history, branches, tags
+/// (always shown), pull requests and code search, with the
+/// delete entry shown to project admins only. `active` is one
+/// of "tree" / "commits" / "branches" / "tags" / "pulls" /
+/// "search" / "delete" (or "" for none); the commit-history
+/// entry carries the current ref.
+pub(crate) fn repo_nav_html(
+    lang: &str,
+    key: &str,
+    repo: &str,
+    role: &str,
+    active: &str,
+    refname: &str,
+) -> String {
+    let item = |id: &str, href: &str, label_key: &str| -> String {
+        let (cls, cur) = if id == active {
+            (" class=\"active\"", " aria-current=\"page\"")
+        } else {
+            ("", "")
+        };
         format!(
-            " · <a href=\"/{}/{}/delete\">{}</a>",
-            esc(&ctx.project.key),
-            esc(&ctx.repo.name),
-            i18n::t(lang, "repo.delete")
+            "<a href=\"{}\"{}{}>{}</a>",
+            esc(href),
+            cls,
+            cur,
+            esc(&i18n::t(lang, label_key))
         )
-    } else {
-        String::new()
     };
+    let key_e = esc(key);
+    let repo_e = esc(repo);
+    let mut out = format!(
+        "<nav class=\"repo-nav\" aria-label=\"{}\">",
+        esc(&i18n::t(lang, "repo.nav"))
+    );
+    out.push_str(&item("tree", &format!("/{key_e}/{repo_e}"), "repo.tree"));
+    out.push_str(&item(
+        "commits",
+        &format!(
+            "/{key_e}/{repo_e}/commits?ref={}",
+            url_encode(refname, false)
+        ),
+        "repo.commits",
+    ));
+    out.push_str(&item(
+        "branches",
+        &format!("/{key_e}/{repo_e}/branches"),
+        "repo.branches",
+    ));
+    out.push_str(&item("tags", &format!("/{key_e}/{repo_e}/tags"), "repo.tags"));
+    out.push_str(&item(
+        "pulls",
+        &format!("/{key_e}/{repo_e}/pulls"),
+        "repo.pulls",
+    ));
+    out.push_str(&item(
+        "search",
+        &format!("/{key_e}/{repo_e}/search"),
+        "repo.search",
+    ));
+    if role == "admin" {
+        out.push_str(&item(
+            "delete",
+            &format!("/{key_e}/{repo_e}/delete"),
+            "repo.delete",
+        ));
+    }
+    out.push_str("</nav>");
+    out
+}
+
+/// The clone button and its popover panel: HTTPS / SSH tabs,
+/// one read-only input per protocol and a copy button whose
+/// `data-copied` attribute carries the "copied" label. The
+/// behaviour lives in /assets/nav.js; without it the panel
+/// stays hidden and the URLs remain reachable through the
+/// empty-repository instructions.
+fn clone_box_html(lang: &str, https_url: &str, ssh_url: &str) -> String {
     format!(
-        "<h1><a href=\"/{}\">{}</a> / {}</h1>\
-         {}\
-         <p><a href=\"/{}/{}\">{}</a> · <a href=\"/{}/{}/commits?ref={}\">{}</a> · \
-         <a href=\"/{}/{}/branches\">{}</a>{} · <a href=\"/{}/{}/pulls\">{}</a> · \
-         <a href=\"/{}/{}/search\">{}</a>{}</p>\
-         <p>clone: <code>http://&lt;host&gt;/{}/{}.git</code></p>",
+        "<div class=\"clone-box\">\
+         <button type=\"button\" class=\"clone-toggle\" aria-expanded=\"false\" aria-haspopup=\"true\">{}</button>\
+         <div class=\"clone-panel\" hidden>\
+         <div class=\"clone-tabs\" role=\"tablist\">\
+         <button type=\"button\" class=\"clone-tab active\" data-clone-tab=\"https\">HTTPS</button>\
+         <button type=\"button\" class=\"clone-tab\" data-clone-tab=\"ssh\">SSH</button></div>\
+         <div class=\"clone-row\">\
+         <input type=\"text\" readonly class=\"clone-url\" data-clone-url=\"https\" value=\"{}\">\
+         <input type=\"text\" readonly class=\"clone-url\" data-clone-url=\"ssh\" value=\"{}\" hidden>\
+         <button type=\"button\" class=\"clone-copy\" data-copied=\"{}\">{}</button>\
+         </div></div></div>",
+        esc(&i18n::t(lang, "repo.clone")),
+        esc(https_url),
+        esc(ssh_url),
+        esc(&i18n::t(lang, "repo.copied")),
+        esc(&i18n::t(lang, "repo.copy"))
+    )
+}
+
+fn repo_header(
+    ctx: &RepoCtx,
+    refname: &str,
+    switch_action: &str,
+    switch_path: Option<&str>,
+    active: &str,
+    clone_urls: &(String, String),
+) -> String {
+    let lang = &ctx.user.locale;
+    format!(
+        "<h1><a href=\"/{}\">{}</a> / {}</h1>{}{}{}",
         esc(&ctx.project.key),
         esc(&ctx.project.name),
         esc(&ctx.repo.name),
         branch_switch(ctx, refname, switch_action, switch_path),
-        esc(&ctx.project.key),
-        esc(&ctx.repo.name),
-        i18n::t(lang, "repo.tree"),
-        esc(&ctx.project.key),
-        esc(&ctx.repo.name),
-        url_encode(refname, false),
-        i18n::t(lang, "repo.commits"),
-        esc(&ctx.project.key),
-        esc(&ctx.repo.name),
-        i18n::t(lang, "repo.branches"),
-        tags_link,
-        esc(&ctx.project.key),
-        esc(&ctx.repo.name),
-        i18n::t(lang, "repo.pulls"),
-        esc(&ctx.project.key),
-        esc(&ctx.repo.name),
-        i18n::t(lang, "repo.search"),
-        delete_link,
-        esc(&ctx.project.key),
-        esc(&ctx.repo.name)
+        clone_box_html(lang, &clone_urls.0, &clone_urls.1),
+        repo_nav_html(
+            lang,
+            &ctx.project.key,
+            &ctx.repo.name,
+            &ctx.role,
+            active,
+            refname
+        )
     )
 }
 
-fn empty_repo_page(ctx: &RepoCtx, csrf: &str, tabs: &str) -> Response {
+fn empty_repo_page(
+    ctx: &RepoCtx,
+    csrf: &str,
+    sidebar: &str,
+    clone_urls: &(String, String),
+) -> Response {
     let tree_action = format!(
         "/{}/{}/tree",
         esc(&ctx.project.key),
         esc(&ctx.repo.name)
     );
     let body = format!(
-        "{}{}{}<div class=\"blankslate\"><p>{}</p>\
-         <pre>git init -b main\ngit remote add origin http://&lt;host&gt;/{}/{}.git\ngit add . &amp;&amp; git commit -m \"first commit\"\ngit push -u origin main</pre></div>",
+        "{}{}<div class=\"blankslate\"><p>{}</p>\
+         <pre>git init -b main\ngit remote add origin {}\ngit add . &amp;&amp; git commit -m \"first commit\"\ngit push -u origin main</pre></div>",
         repo_crumbs(ctx, vec![]),
-        tabs,
-        repo_header(ctx, &ctx.repo.default_branch, &tree_action, None),
+        repo_header(
+            ctx,
+            &ctx.repo.default_branch,
+            &tree_action,
+            None,
+            "tree",
+            clone_urls
+        ),
         i18n::t(&ctx.user.locale, "repo.empty"),
-        esc(&ctx.project.key),
-        esc(&ctx.repo.name)
+        esc(&clone_urls.0)
     );
-    page(&ctx.repo.name.clone(), Some(&ctx.user), csrf, &body)
+    page_project(&ctx.repo.name.clone(), Some(&ctx.user), csrf, &body, sidebar.to_string())
+}
+
+/// Rewrite the link and image destinations of a README source
+/// so relative references resolve inside the repository
+/// browser: images go to the raw route, destinations ending in
+/// `/` go to the tree, everything else relative goes to the
+/// blob page. Absolute URLs (anything containing `://`),
+/// `mailto:`, `#anchors` and root-relative destinations are
+/// left untouched, as is a relative path whose `..` components
+/// would climb above the repository root. Relative paths are
+/// normalised against the repository root (`.` and `./` are
+/// dropped, `..` pops one component).
+fn rewrite_readme_links(src: &str, key: &str, repo: &str, refname: &str) -> String {
+    let bytes = src.as_bytes();
+    let mut out = String::new();
+    let mut i = 0;
+    while i < bytes.len() {
+        let is_image = src[i..].starts_with("![") && !src[i..].starts_with("![[");
+        let is_link = bytes[i] == b'[';
+        if is_image || is_link {
+            let bracket = if is_image { i + 1 } else { i };
+            let parsed = src[bracket..].find("](").and_then(|rel| {
+                let text_end = bracket + rel;
+                src[text_end + 2..]
+                    .find(')')
+                    .map(|rel2| (text_end, text_end + 2 + rel2))
+            });
+            if let Some((text_end, dest_end)) = parsed {
+                let dest = &src[text_end + 2..dest_end];
+                match rewrite_readme_dest(dest, is_image, key, repo, refname) {
+                    Some(new_dest) => {
+                        out.push_str(&src[i..text_end + 2]);
+                        out.push_str(&new_dest);
+                        out.push(')');
+                    }
+                    None => {
+                        out.push_str(&src[i..=dest_end]);
+                    }
+                }
+                i = dest_end + 1;
+                continue;
+            }
+        }
+        // Copy one UTF-8 character.
+        let ch_len = if bytes[i] < 0x80 {
+            1
+        } else if bytes[i] >> 5 == 0b110 {
+            2
+        } else if bytes[i] >> 4 == 0b1110 {
+            3
+        } else {
+            4
+        };
+        out.push_str(&src[i..i + ch_len]);
+        i += ch_len;
+    }
+    out
+}
+
+/// The rewritten form of one README destination, or None when
+/// the destination must be left as written.
+fn rewrite_readme_dest(
+    dest: &str,
+    is_image: bool,
+    key: &str,
+    repo: &str,
+    refname: &str,
+) -> Option<String> {
+    if dest.is_empty()
+        || dest.contains("://")
+        || dest.starts_with("mailto:")
+        || dest.starts_with('#')
+        || dest.starts_with('/')
+        || dest.contains(' ')
+        || dest.contains('"')
+    {
+        return None;
+    }
+    let is_dir = dest.ends_with('/');
+    let mut parts: Vec<&str> = Vec::new();
+    for seg in dest.split('/') {
+        match seg {
+            "" | "." => {}
+            ".." => {
+                // Climbing above the repository root: leave the
+                // destination untouched.
+                parts.pop()?;
+            }
+            _ => parts.push(seg),
+        }
+    }
+    let normalized = parts.join("/");
+    let ref_enc = url_encode(refname, false);
+    let path_enc = url_encode(&normalized, true);
+    if is_image {
+        Some(format!("/{key}/{repo}/raw?ref={ref_enc}&path={path_enc}"))
+    } else if is_dir {
+        Some(format!("/{key}/{repo}/tree?ref={ref_enc}&path={path_enc}"))
+    } else {
+        Some(format!("/{key}/{repo}/blob?ref={ref_enc}&path={path_enc}"))
+    }
+}
+
+/// Serve one repository file raw, for the image references a
+/// rendered README makes. Only image extensions are served;
+/// everything else — and any missing file — answers 404, so
+/// this route can never become a general file download.
+pub async fn raw_file(state: AppState, req: Request) -> Response {
+    let key = req.param("key").unwrap_or("").to_string();
+    let repo_name = req.param("repo").unwrap_or("").to_string();
+    let ctx = match load_repo(&state, &req, &key, &repo_name) {
+        Ok(c) => c,
+        Err(r) => return r,
+    };
+    let path = match req.query_get("path") {
+        Some(p) if !p.is_empty() => p.to_string(),
+        _ => return not_found(),
+    };
+    if !git_ops::valid_repo_path(&path) {
+        return not_found();
+    }
+    let ext = path
+        .rsplit('.')
+        .next()
+        .filter(|_| path.contains('.'))
+        .unwrap_or("")
+        .to_ascii_lowercase();
+    let content_type = match ext.as_str() {
+        "png" => "image/png",
+        "jpg" | "jpeg" => "image/jpeg",
+        "gif" => "image/gif",
+        "webp" => "image/webp",
+        "svg" => "image/svg+xml",
+        "bmp" => "image/bmp",
+        "ico" => "image/x-icon",
+        "avif" => "image/avif",
+        _ => return not_found(),
+    };
+    let refname = req
+        .query_get("ref")
+        .filter(|s| !s.is_empty())
+        .map(|s| s.to_string())
+        .unwrap_or_else(|| ctx.repo.default_branch.clone());
+    let bytes = match git_ops::read_blob(&ctx.disk, &refname, &path) {
+        Ok(b) => b,
+        Err(_) => return not_found(),
+    };
+    Response::bytes(200, content_type, bytes)
+        .header("X-Content-Type-Options", "nosniff")
+        .header("Content-Security-Policy", "default-src 'none'; sandbox")
 }
 
 pub async fn repo_home(state: AppState, req: Request) -> Response {
@@ -2592,14 +2930,15 @@ fn tree_inner(state: &AppState, req: &Request, q: &BrowseQuery) -> Response {
         Err(r) => return r,
     };
     let csrf = futsunushi::csrf_token(&req.headers);
+    let clones = clone_urls(state, req, &key, &repo_name);
     let refname = q
         .reference
         .clone()
         .filter(|s| !s.is_empty())
         .unwrap_or_else(|| ctx.repo.default_branch.clone());
     if !git_ops::ref_exists(&ctx.disk, &refname) {
-        let tabs = project_tabs(state, &ctx.user.locale, &ctx.project, &ctx.role, "repos");
-        return empty_repo_page(&ctx, &csrf, &tabs);
+        let sidebar = project_sidebar(state, &ctx.user.locale, &ctx.project, &ctx.role, "repos");
+        return empty_repo_page(&ctx, &csrf, &sidebar, &clones);
     }
     let path = q.path.clone().unwrap_or_default();
     if !path.is_empty() && !git_ops::valid_repo_path(&path) {
@@ -2671,16 +3010,77 @@ fn tree_inner(state: &AppState, req: &Request, q: &BrowseQuery) -> Response {
             esc(&e.name)
         ));
     }
+    // README at the repository root: the first matching entry
+    // in the priority order below, matched case-insensitively
+    // and read under its real name. Only a blob of at most
+    // 256 KB that decodes as UTF-8 is rendered, under the tree.
+    let readme_html = if path.is_empty() {
+        let readme_name = ["README.md", "README.markdown", "README.mkd", "README"]
+            .iter()
+            .find_map(|candidate| {
+                entries
+                    .iter()
+                    .find(|e| e.kind == "blob" && e.name.eq_ignore_ascii_case(candidate))
+                    .map(|e| e.name.clone())
+            });
+        match readme_name {
+            Some(name) => {
+                let rendered = git_ops::read_blob(&ctx.disk, &refname, &name)
+                    .ok()
+                    .filter(|bytes| bytes.len() <= 256 * 1024)
+                    .and_then(|bytes| String::from_utf8(bytes).ok())
+                    .map(|text| {
+                        let rewritten =
+                            rewrite_readme_links(&text, &key, &repo_name, &refname);
+                        let lctx = {
+                            let conn = state.db.lock().unwrap();
+                            let wiki_titles: HashSet<String> =
+                                db::list_wiki_pages(&conn, ctx.project.id)
+                                    .unwrap_or_default()
+                                    .into_iter()
+                                    .map(|p| p.title)
+                                    .collect();
+                            let issue_numbers: HashSet<i64> =
+                                db::all_issues(&conn, ctx.project.id)
+                                    .unwrap_or_default()
+                                    .into_iter()
+                                    .map(|i| i.number)
+                                    .collect();
+                            crate::markdown::LinkCtx {
+                                project_key: ctx.project.key.clone(),
+                                wiki_titles,
+                                issue_numbers,
+                                page_title: None,
+                                attachments: HashMap::new(),
+                            }
+                        };
+                        crate::markdown::render_markdown_linked(&rewritten, &lctx)
+                    });
+                match rendered {
+                    Some(html) => format!(
+                        "<section class=\"readme\"><h2 class=\"readme-title\">{}</h2>\
+                         <div class=\"readme-body\">{}</div></section>",
+                        esc(&name),
+                        html
+                    ),
+                    None => String::new(),
+                }
+            }
+            None => String::new(),
+        }
+    } else {
+        String::new()
+    };
     let tree_action = format!("/{}/{}/tree", esc(&key), esc(&repo_name));
-    let tabs = project_tabs(state, &ctx.user.locale, &ctx.project, &ctx.role, "repos");
+    let sidebar = project_sidebar(state, &ctx.user.locale, &ctx.project, &ctx.role, "repos");
     let body = format!(
-        "{}{}{}<table class=\"tree-list\">{}</table>",
-        repo_header(&ctx, &refname, &tree_action, Some(&path)),
+        "{}{}<table class=\"tree-list\">{}</table>{}",
+        repo_header(&ctx, &refname, &tree_action, Some(&path), "tree", &clones),
         crumbs,
-        tabs,
-        rows
+        rows,
+        readme_html
     );
-    page(&ctx.repo.name.clone(), Some(&ctx.user), &csrf, &body)
+    page_project(&ctx.repo.name.clone(), Some(&ctx.user), &csrf, &body, sidebar)
 }
 
 pub async fn blob_page(state: AppState, req: Request) -> Response {
@@ -2728,18 +3128,18 @@ pub async fn blob_page(state: AppState, req: Request) -> Response {
     }
     let crumbs = repo_crumbs(&ctx, path_items);
     let blob_action = format!("/{}/{}/blob", esc(&key), esc(&repo_name));
-    let tabs = project_tabs(&state, &ctx.user.locale, &ctx.project, &ctx.role, "repos");
+    let sidebar = project_sidebar(&state, &ctx.user.locale, &ctx.project, &ctx.role, "repos");
+    let clones = clone_urls(&state, &req, &key, &repo_name);
     let content = match git_ops::read_blob(&ctx.disk, &refname, &path) {
         Ok(c) => c,
         Err(e) => {
             let body = format!(
-                "{}{}{}<p>{}</p>",
+                "{}{}<p>{}</p>",
                 crumbs,
-                tabs,
-                repo_header(&ctx, &refname, &blob_action, Some(&path)),
+                repo_header(&ctx, &refname, &blob_action, Some(&path), "tree", &clones),
                 esc(&e)
             );
-            return page(&ctx.repo.name.clone(), Some(&ctx.user), &csrf, &body);
+            return page_project(&ctx.repo.name.clone(), Some(&ctx.user), &csrf, &body, sidebar.clone());
         }
     };
     // File view as a framed box (GitHub blob pattern): a header bar
@@ -2886,14 +3286,13 @@ pub async fn blob_page(state: AppState, req: Request) -> Response {
         s
     };
     let body = format!(
-        "{}{}{}{}{}",
+        "{}{}{}{}",
         crumbs,
-        tabs,
-        repo_header(&ctx, &refname, &blob_action, Some(&path)),
+        repo_header(&ctx, &refname, &blob_action, Some(&path), "tree", &clones),
         inner,
         comments_html
     );
-    page(&ctx.repo.name.clone(), Some(&ctx.user), &csrf, &body)
+    page_project(&ctx.repo.name.clone(), Some(&ctx.user), &csrf, &body, sidebar)
 }
 
 /// Create a blob line comment. The target commit SHA
@@ -3115,20 +3514,20 @@ pub async fn code_search_page(state: AppState, req: Request) -> Response {
             format!("/{}/{}/search", key, repo_name),
         )],
     );
-    let tabs = project_tabs(&state, &lang, &ctx.project, &ctx.role, "repos");
+    let sidebar = project_sidebar(&state, &lang, &ctx.project, &ctx.role, "repos");
     let tree_action = format!("/{}/{}/tree", esc(&key), esc(&repo_name));
+    let clones = clone_urls(&state, &req, &key, &repo_name);
     let body = format!(
-        "{}{}{}<h2>{}</h2><p>{}</p>{}{}",
+        "{}{}<h2>{}</h2><p>{}</p>{}{}",
         crumbs,
-        tabs,
-        repo_header(&ctx, &refname, &tree_action, None),
+        repo_header(&ctx, &refname, &tree_action, None, "search", &clones),
         i18n::t(&lang, "code_search.title"),
         i18n::t(&lang, "code_search.hint"),
         form,
         results
     );
     let title = i18n::t(&lang, "code_search.title");
-    page(&title, Some(&ctx.user), &csrf, &body)
+    page_project(&title, Some(&ctx.user), &csrf, &body, sidebar)
 }
 
 pub async fn commits_page(state: AppState, req: Request) -> Response {
@@ -3139,6 +3538,7 @@ pub async fn commits_page(state: AppState, req: Request) -> Response {
         Err(r) => return r,
     };
     let csrf = futsunushi::csrf_token(&req.headers);
+    let clones = clone_urls(&state, &req, &key, &repo_name);
     let q = browse_query(&req);
     let refname = q
         .reference
@@ -3146,8 +3546,8 @@ pub async fn commits_page(state: AppState, req: Request) -> Response {
         .filter(|s| !s.is_empty())
         .unwrap_or_else(|| ctx.repo.default_branch.clone());
     if !git_ops::ref_exists(&ctx.disk, &refname) {
-        let tabs = project_tabs(&state, &ctx.user.locale, &ctx.project, &ctx.role, "repos");
-        return empty_repo_page(&ctx, &csrf, &tabs);
+        let sidebar = project_sidebar(&state, &ctx.user.locale, &ctx.project, &ctx.role, "repos");
+        return empty_repo_page(&ctx, &csrf, &sidebar, &clones);
     }
     let commits = git_ops::list_commits(&ctx.disk, &refname, 100).unwrap_or_default();
     // CI status badges: one batch lookup for the whole
@@ -3191,12 +3591,11 @@ pub async fn commits_page(state: AppState, req: Request) -> Response {
         )],
     );
     let commits_action = format!("/{}/{}/commits", esc(&key), esc(&repo_name));
-    let tabs = project_tabs(&state, &ctx.user.locale, &ctx.project, &ctx.role, "repos");
+    let sidebar = project_sidebar(&state, &ctx.user.locale, &ctx.project, &ctx.role, "repos");
     let body = format!(
-        "{}{}{}<div class=\"tbl-wrap\"><table class=\"list\"><tr><th>{}</th><th>{}</th><th>{}</th><th>{}</th></tr>{}</table></div>",
+        "{}{}<div class=\"tbl-wrap\"><table class=\"list\"><tr><th>{}</th><th>{}</th><th>{}</th><th>{}</th></tr>{}</table></div>",
         crumbs,
-        tabs,
-        repo_header(&ctx, &refname, &commits_action, None),
+        repo_header(&ctx, &refname, &commits_action, None, "commits", &clones),
         i18n::t(lang, "commits.col.commit"),
         i18n::t(lang, "commits.col.subject"),
         i18n::t(lang, "commits.col.author"),
@@ -3204,7 +3603,7 @@ pub async fn commits_page(state: AppState, req: Request) -> Response {
         rows
     );
     let title = i18n::t(lang, "commits.title");
-    page(&title, Some(&ctx.user), &csrf, &body)
+    page_project(&title, Some(&ctx.user), &csrf, &body, sidebar)
 }
 
 pub async fn commit_page(state: AppState, req: Request) -> Response {
@@ -3254,7 +3653,7 @@ pub async fn commit_page(state: AppState, req: Request) -> Response {
         ],
     );
     let tree_action = format!("/{}/{}/tree", esc(&key), esc(&repo_name));
-    let tabs = project_tabs(&state, &ctx.user.locale, &ctx.project, &ctx.role, "repos");
+    let sidebar = project_sidebar(&state, &ctx.user.locale, &ctx.project, &ctx.role, "repos");
     // CI status badge for this commit.
     let ci_badge = {
         let conn = state.db.lock().unwrap();
@@ -3263,17 +3662,24 @@ pub async fn commit_page(state: AppState, req: Request) -> Response {
             .flatten();
         crate::hayatama_web::commit_badge(lang, &key, &repo_name, pipeline.as_ref())
     };
+    let clones = clone_urls(&state, &req, &key, &repo_name);
     let body = format!(
-        "{}{}{}<h2>{}{}</h2><pre>{}</pre>",
+        "{}{}<h2>{}{}</h2><pre>{}</pre>",
         crumbs,
-        tabs,
-        repo_header(&ctx, &ctx.repo.default_branch, &tree_action, None),
+        repo_header(
+            &ctx,
+            &ctx.repo.default_branch,
+            &tree_action,
+            None,
+            "commits",
+            &clones
+        ),
         esc(&i18n::tf(lang, "commit.heading", &[("sha", &sha)])),
         ci_badge,
         rendered
     );
     let title = i18n::t(lang, "commit.title");
-    page(&title, Some(&ctx.user), &csrf, &body)
+    page_project(&title, Some(&ctx.user), &csrf, &body, sidebar)
 }
 
 // ---------- API token settings ----------
@@ -3966,15 +4372,22 @@ pub async fn repo_delete_page(state: AppState, req: Request) -> Response {
         esc(&ctx.project.key),
         esc(&ctx.repo.name)
     );
-    let tabs = project_tabs(&state, &ctx.user.locale, &ctx.project, &ctx.role, "repos");
+    let sidebar = project_sidebar(&state, &ctx.user.locale, &ctx.project, &ctx.role, "repos");
+    let clones = clone_urls(&state, &req, key, name);
     let body = format!(
-        "{}{}{}<div class=\"danger-zone\"><h2>{}</h2><p>{}</p>\
+        "{}{}<div class=\"danger-zone\"><h2>{}</h2><p>{}</p>\
          <form method=\"post\" action=\"/{}/{}/delete\">{}\
          <p><label>{}<br><input name=\"confirm_name\" required></label></p>\
          <p><button type=\"submit\" class=\"btn-danger\">{}</button></p></form></div>",
         crumbs,
-        tabs,
-        repo_header(&ctx, &ctx.repo.default_branch, &tree_action, None),
+        repo_header(
+            &ctx,
+            &ctx.repo.default_branch,
+            &tree_action,
+            None,
+            "delete",
+            &clones
+        ),
         i18n::t(lang, "repo.delete.title"),
         i18n::tf(lang, "repo.delete.warning", &[("name", &ctx.repo.name)]),
         esc(&ctx.project.key),
@@ -3984,7 +4397,7 @@ pub async fn repo_delete_page(state: AppState, req: Request) -> Response {
         i18n::t(lang, "repo.delete.submit")
     );
     let title = i18n::t(lang, "repo.delete.title");
-    page(&title, Some(&ctx.user), &csrf, &body)
+    page_project(&title, Some(&ctx.user), &csrf, &body, sidebar)
 }
 
 pub async fn repo_delete_submit(state: AppState, req: Request) -> Response {
@@ -4017,7 +4430,41 @@ pub async fn repo_delete_submit(state: AppState, req: Request) -> Response {
 
 #[cfg(test)]
 mod tests {
-    use super::{strip_code_regions, text_mentions_login};
+    use super::{rewrite_readme_links, strip_code_regions, text_mentions_login};
+
+    #[test]
+    fn readme_relative_link_goes_to_blob() {
+        let out = rewrite_readme_links("[doc](docs/guide.md)", "demo", "repo", "main");
+        assert_eq!(out, "[doc](/demo/repo/blob?ref=main&path=docs/guide.md)");
+        // `./` is dropped and inner `.` / `..` are resolved
+        // against the repository root.
+        let out = rewrite_readme_links("[doc](./docs/../docs/guide.md)", "demo", "repo", "main");
+        assert_eq!(out, "[doc](/demo/repo/blob?ref=main&path=docs/guide.md)");
+    }
+
+    #[test]
+    fn readme_image_goes_to_raw() {
+        let out = rewrite_readme_links("![pic](img/a.png)", "demo", "repo", "main");
+        assert_eq!(out, "![pic](/demo/repo/raw?ref=main&path=img/a.png)");
+    }
+
+    #[test]
+    fn readme_directory_link_goes_to_tree() {
+        let out = rewrite_readme_links("[dir](docs/)", "demo", "repo", "main");
+        assert_eq!(out, "[dir](/demo/repo/tree?ref=main&path=docs)");
+    }
+
+    #[test]
+    fn readme_absolute_and_anchor_links_are_unchanged() {
+        let src = "[a](https://example.com/x) [b](#section) [c](/abs/path) [d](mailto:a@example.com)";
+        assert_eq!(rewrite_readme_links(src, "demo", "repo", "main"), src);
+    }
+
+    #[test]
+    fn readme_root_escaping_dotdot_is_unchanged() {
+        let src = "[x](../outside.md) ![y](../../a.png)";
+        assert_eq!(rewrite_readme_links(src, "demo", "repo", "main"), src);
+    }
 
     #[test]
     fn mentions_in_plain_text() {

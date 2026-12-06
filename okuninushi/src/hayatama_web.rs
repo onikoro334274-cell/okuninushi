@@ -273,9 +273,9 @@ pub async fn pipelines_page(state: AppState, req: Request) -> Response {
         ),
         _ => String::new(),
     };
-    let tabs = web::project_tabs(&state, &lang, &ctx.project, &ctx.role, "repos");
+    let sidebar = web::project_sidebar(&state, &lang, &ctx.project, &ctx.role, "repos");
     let body = format!(
-        "{}{}{}{}{}{}",
+        "{}{}{}{}{}",
         crumbs(
             &ctx,
             vec![(
@@ -283,13 +283,12 @@ pub async fn pipelines_page(state: AppState, req: Request) -> Response {
                 format!("/{}/{}/pipelines", ctx.project.key, ctx.repo.name),
             )],
         ),
-        tabs,
         header(&ctx),
         notice,
         table,
         manual_form
     );
-    web::page(&i18n::t(&lang, "ci.title"), Some(&ctx.user), &ctx.csrf, &body)
+    web::page_project(&i18n::t(&lang, "ci.title"), Some(&ctx.user), &ctx.csrf, &body, sidebar)
 }
 
 pub async fn pipeline_manual_run(state: AppState, req: Request) -> Response {
@@ -517,9 +516,9 @@ pub async fn pipeline_detail_page(state: AppState, req: Request) -> Response {
     } else {
         String::new()
     };
-    let tabs = web::project_tabs(&state, &lang, &ctx.project, &ctx.role, "repos");
+    let sidebar = web::project_sidebar(&state, &lang, &ctx.project, &ctx.role, "repos");
     let body = format!(
-        "{}{}{}<h2>{}</h2>{}{}{}{}{}",
+        "{}{}<h2>{}</h2>{}{}{}{}{}",
         crumbs(
             &ctx,
             vec![
@@ -533,7 +532,6 @@ pub async fn pipeline_detail_page(state: AppState, req: Request) -> Response {
                 ),
             ],
         ),
-        tabs,
         header(&ctx),
         i18n::tf(&lang, "ci.detail.title", &[("number", &pipeline.number.to_string())]),
         meta,
@@ -542,7 +540,7 @@ pub async fn pipeline_detail_page(state: AppState, req: Request) -> Response {
         config_fold,
         actions
     );
-    web::page(&i18n::t(&lang, "ci.title"), Some(&ctx.user), &ctx.csrf, &body)
+    web::page_project(&i18n::t(&lang, "ci.title"), Some(&ctx.user), &ctx.csrf, &body, sidebar)
 }
 
 /// Artifact download: GET /:key/:repo/pipelines/:number/artifacts/:artifact_id
@@ -742,9 +740,9 @@ pub async fn job_log_page(state: AppState, req: Request) -> Response {
         ));
     }
     links.push_str("</p>");
-    let tabs = web::project_tabs(&state, &lang, &ctx.project, &ctx.role, "repos");
+    let sidebar = web::project_sidebar(&state, &lang, &ctx.project, &ctx.role, "repos");
     let body = format!(
-        "{}{}{}<h2>{}</h2><p>{} · {}</p>{}{}{}<pre>{}</pre>",
+        "{}{}<h2>{}</h2><p>{} · {}</p>{}{}{}<pre>{}</pre>",
         crumbs(
             &ctx,
             vec![
@@ -765,7 +763,6 @@ pub async fn job_log_page(state: AppState, req: Request) -> Response {
                 ),
             ],
         ),
-        tabs,
         header(&ctx),
         esc(&job.name),
         status_badge(&lang, &job.status),
@@ -775,7 +772,7 @@ pub async fn job_log_page(state: AppState, req: Request) -> Response {
         links,
         esc(&content)
     );
-    web::page(&i18n::t(&lang, "ci.log.title"), Some(&ctx.user), &ctx.csrf, &body)
+    web::page_project(&i18n::t(&lang, "ci.log.title"), Some(&ctx.user), &ctx.csrf, &body, sidebar)
 }
 
 // ---------------------------------------------------------------- PR checks

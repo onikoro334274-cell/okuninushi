@@ -1723,12 +1723,16 @@ pub fn issue_by_number(
     .map(|r| row_to_issue(&r)))
 }
 
-#[derive(Default, Clone, Copy)]
+/// Multi-valued issue filter: an issue passes a field when its
+/// value is one of the listed values (OR within a field), and it
+/// must pass every field (AND across fields). An empty list means
+/// the field does not restrict the result.
+#[derive(Default, Clone)]
 pub struct IssueFilter {
-    pub status_id: Option<i64>,
-    pub tracker_id: Option<i64>,
-    pub assignee_id: Option<i64>,
-    pub priority: Option<i64>,
+    pub status_ids: Vec<i64>,
+    pub tracker_ids: Vec<i64>,
+    pub assignee_ids: Vec<i64>,
+    pub priorities: Vec<i64>,
 }
 
 pub fn list_issues(
@@ -1739,10 +1743,15 @@ pub fn list_issues(
     let mut out: Vec<Issue> = scan(conn, "issues")?
         .iter()
         .filter(|r| gi(r, ISSUES, "project_id") == project_id)
-        .filter(|r| filter.status_id.is_none() || gi(r, ISSUES, "status_id") == filter.status_id.unwrap())
-        .filter(|r| filter.tracker_id.is_none() || gi(r, ISSUES, "tracker_id") == filter.tracker_id.unwrap())
-        .filter(|r| filter.assignee_id.is_none() || goi(r, ISSUES, "assignee_id") == filter.assignee_id)
-        .filter(|r| filter.priority.is_none() || gi(r, ISSUES, "priority") == filter.priority.unwrap())
+        .filter(|r| filter.status_ids.is_empty() || filter.status_ids.contains(&gi(r, ISSUES, "status_id")))
+        .filter(|r| filter.tracker_ids.is_empty() || filter.tracker_ids.contains(&gi(r, ISSUES, "tracker_id")))
+        .filter(|r| {
+            filter.assignee_ids.is_empty()
+                || goi(r, ISSUES, "assignee_id")
+                    .map(|id| filter.assignee_ids.contains(&id))
+                    .unwrap_or(false)
+        })
+        .filter(|r| filter.priorities.is_empty() || filter.priorities.contains(&gi(r, ISSUES, "priority")))
         .map(row_to_issue)
         .collect();
     out.sort_by(|a, b| b.number.cmp(&a.number));

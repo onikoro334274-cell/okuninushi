@@ -36,11 +36,20 @@ pub fn security_headers() -> impl Fn(Request, Handler) -> BoxFuture<Response> + 
             let mut resp = next(req).await;
             resp.headers.set("x-content-type-options", "nosniff");
             resp.headers.set("x-frame-options", "DENY");
-            resp.headers.set(
-                "content-security-policy",
-                "default-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; \
-                 form-action 'self'; frame-ancestors 'none'; base-uri 'self'",
-            );
+            // Do not overwrite a Content-Security-Policy the
+            // handler already set: some handlers send a stricter
+            // policy than the baseline below (for example the raw
+            // file delivery, which uses `default-src 'none';
+            // sandbox`), and replacing it here would silently
+            // weaken that policy on the wire. Handlers that set
+            // no policy keep getting the baseline.
+            if !resp.headers.contains("content-security-policy") {
+                resp.headers.set(
+                    "content-security-policy",
+                    "default-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; \
+                     form-action 'self'; frame-ancestors 'none'; base-uri 'self'",
+                );
+            }
             resp.headers.set("referrer-policy", "same-origin");
             let is_html = resp
                 .headers

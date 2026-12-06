@@ -287,16 +287,15 @@ pub async fn wiki_index_page(state: AppState, req: Request) -> Response {
     } else {
         tree_html(lang, &pages, None, &ctx.project.key, 0)
     };
-    let tabs = crate::web::project_tabs(&state, lang, &ctx.project, &ctx.role, "wiki");
+    let sidebar = crate::web::project_sidebar(&state, lang, &ctx.project, &ctx.role, "wiki");
     let body = format!(
-        "{crumbs}{tabs}<h1>{}</h1>{new_link}{listing}",
+        "{crumbs}<h1>{}</h1>{new_link}{listing}",
         i18n::tf(lang, "wiki.index_heading", &[("project", &esc(&ctx.project.name))]),
         new_link = new_link,
         listing = listing,
         crumbs = wiki_crumbs(&ctx, vec![]),
-        tabs = tabs
     );
-    web::page("Wiki", Some(&ctx.user), &ctx.csrf, &body)
+    web::page_project("Wiki", Some(&ctx.user), &ctx.csrf, &body, sidebar)
 }
 
 // ---------- create / edit ----------
@@ -374,15 +373,15 @@ pub async fn wiki_new_page(state: AppState, req: Request) -> Response {
         parent_id: None,
         comment: String::new(),
     };
-    let tabs = crate::web::project_tabs(&state, &ctx.user.locale, &ctx.project, &ctx.role, "wiki");
-    render_wiki_new(&ctx, &tabs, &pages, &values, &[], 200)
+    let sidebar = crate::web::project_sidebar(&state, &ctx.user.locale, &ctx.project, &ctx.role, "wiki");
+    render_wiki_new(&ctx, &sidebar, &pages, &values, &[], 200)
 }
 
 /// The create form page, shared by the fresh page and the
 /// validation failure re-render.
 fn render_wiki_new(
     ctx: &Ctx,
-    tabs: &str,
+    sidebar: &str,
     pages: &[WikiPage],
     values: &WikiFormValues,
     errors: &[FormError],
@@ -397,9 +396,8 @@ fn render_wiki_new(
         )],
     );
     let body = format!(
-        "{}{}<h1>{}</h1>{}{}",
+        "{}<h1>{}</h1>{}{}",
         crumbs,
-        tabs,
         i18n::t(lang, "wiki.new_heading"),
         error_summary(lang, errors),
         page_form(
@@ -412,7 +410,7 @@ fn render_wiki_new(
         )
     );
     let title = i18n::t(lang, "wiki.new_page_title");
-    let mut resp = web::page(&title, Some(&ctx.user), &ctx.csrf, &body);
+    let mut resp = web::page_project(&title, Some(&ctx.user), &ctx.csrf, &body, sidebar.to_string());
     resp.status = status;
     resp
 }
@@ -512,8 +510,8 @@ pub async fn wiki_create_submit(state: AppState, req: Request) -> Response {
                 db::list_wiki_pages(&conn, ctx.project.id).unwrap_or_default()
             };
             let values = WikiFormValues::from_form(&form);
-            let tabs = crate::web::project_tabs(&state, &ctx.user.locale, &ctx.project, &ctx.role, "wiki");
-            return render_wiki_new(&ctx, &tabs, &pages, &values, &errors, 400);
+            let sidebar = crate::web::project_sidebar(&state, &ctx.user.locale, &ctx.project, &ctx.role, "wiki");
+            return render_wiki_new(&ctx, &sidebar, &pages, &values, &errors, 400);
         }
     };
     let created = {
@@ -565,15 +563,15 @@ pub async fn wiki_edit_page(state: AppState, req: Request) -> Response {
         parent_id: page.parent_id,
         comment: String::new(),
     };
-    let tabs = crate::web::project_tabs(&state, &ctx.user.locale, &ctx.project, &ctx.role, "wiki");
-    render_wiki_edit(&ctx, &tabs, &pages, &page, &values, &[], 200)
+    let sidebar = crate::web::project_sidebar(&state, &ctx.user.locale, &ctx.project, &ctx.role, "wiki");
+    render_wiki_edit(&ctx, &sidebar, &pages, &page, &values, &[], 200)
 }
 
 /// The edit form page, shared by the fresh page and the
 /// validation failure re-render.
 fn render_wiki_edit(
     ctx: &Ctx,
-    tabs: &str,
+    sidebar: &str,
     pages: &[WikiPage],
     page: &WikiPage,
     values: &WikiFormValues,
@@ -597,15 +595,14 @@ fn render_wiki_edit(
         url_encode(&page.title, false)
     );
     let body_html = format!(
-        "{}{}<h1>{}</h1>{}{}",
+        "{}<h1>{}</h1>{}{}",
         crumbs,
-        tabs,
         i18n::tf(lang, "wiki.edit_heading", &[("title", &esc(&page.title))]),
         error_summary(lang, errors),
         page_form(ctx, pages, Some(page.id), values, errors, &action)
     );
     let title = i18n::t(lang, "wiki.edit_page_title");
-    let mut resp = web::page(&title, Some(&ctx.user), &ctx.csrf, &body_html);
+    let mut resp = web::page_project(&title, Some(&ctx.user), &ctx.csrf, &body_html, sidebar.to_string());
     resp.status = status;
     resp
 }
@@ -637,8 +634,8 @@ pub async fn wiki_update_submit(state: AppState, req: Request) -> Response {
                 db::list_wiki_pages(&conn, ctx.project.id).unwrap_or_default()
             };
             let values = WikiFormValues::from_form(&form);
-            let tabs = crate::web::project_tabs(&state, &ctx.user.locale, &ctx.project, &ctx.role, "wiki");
-            return render_wiki_edit(&ctx, &tabs, &pages, &page, &values, &errors, 400);
+            let sidebar = crate::web::project_sidebar(&state, &ctx.user.locale, &ctx.project, &ctx.role, "wiki");
+            return render_wiki_edit(&ctx, &sidebar, &pages, &page, &values, &errors, 400);
         }
     };
     let result = {
@@ -784,16 +781,15 @@ pub async fn wiki_view_page(state: AppState, req: Request) -> Response {
                 &ctx,
                 vec![(title.clone(), page_url(&ctx.project.key, &title))],
             );
-            let tabs = crate::web::project_tabs(&state, lang, &ctx.project, &ctx.role, "wiki");
+            let sidebar = crate::web::project_sidebar(&state, lang, &ctx.project, &ctx.role, "wiki");
             let body = format!(
-                "{}{}<h1>Wiki：{}</h1><p>{}</p>{}",
+                "{}<h1>Wiki：{}</h1><p>{}</p>{}",
                 crumbs,
-                tabs,
                 esc(&title),
                 i18n::t(lang, "wiki.not_found_body"),
                 create
             );
-            let mut resp = web::page("Wiki", Some(&ctx.user), &ctx.csrf, &body);
+            let mut resp = web::page_project("Wiki", Some(&ctx.user), &ctx.csrf, &body, sidebar);
             resp.status = 404;
             return resp;
         }
@@ -825,15 +821,14 @@ pub async fn wiki_view_page(state: AppState, req: Request) -> Response {
         } else {
             String::new()
         };
-        let tabs = crate::web::project_tabs(&state, lang, &ctx.project, &ctx.role, "wiki");
+        let sidebar = crate::web::project_sidebar(&state, lang, &ctx.project, &ctx.role, "wiki");
         let body = format!(
-            "{crumbs}{tabs}<h1><a href=\"/{key}/wiki\">Wiki</a>：{title}</h1><p>{notice}</p>{restore}\
+            "{crumbs}<h1><a href=\"/{key}/wiki\">Wiki</a>：{title}</h1><p>{notice}</p>{restore}\
              <p><a href=\"{url}/history\">{history}</a></p>",
             crumbs = wiki_crumbs(
                 &ctx,
                 vec![(page.title.clone(), page_url(&ctx.project.key, &page.title))],
             ),
-            tabs = tabs,
             key = esc(&ctx.project.key),
             title = esc(&page.title),
             notice = notice,
@@ -841,7 +836,7 @@ pub async fn wiki_view_page(state: AppState, req: Request) -> Response {
             url = page_url(&ctx.project.key, &page.title),
             history = i18n::t(lang, "wiki.history")
         );
-        let mut resp = web::page(&page.title.clone(), Some(&ctx.user), &ctx.csrf, &body);
+        let mut resp = web::page_project(&page.title.clone(), Some(&ctx.user), &ctx.csrf, &body, sidebar);
         resp.status = 410;
         return resp;
     }
@@ -886,14 +881,13 @@ pub async fn wiki_view_page(state: AppState, req: Request) -> Response {
             history = i18n::t(lang, "wiki.history")
         )
     };
-    let tabs = crate::web::project_tabs(&state, lang, &ctx.project, &ctx.role, "wiki");
+    let sidebar = crate::web::project_sidebar(&state, lang, &ctx.project, &ctx.role, "wiki");
     let body = format!(
-        "{crumbs}{tabs}<h1><a href=\"/{key}/wiki\">Wiki</a>：{title}</h1><p>{meta}</p>{actions}{toc}{content}{attachments}",
+        "{crumbs}<h1><a href=\"/{key}/wiki\">Wiki</a>：{title}</h1><p>{meta}</p>{actions}{toc}{content}{attachments}",
         crumbs = wiki_crumbs(
             &ctx,
             vec![(page.title.clone(), page_url(&ctx.project.key, &page.title))],
         ),
-        tabs = tabs,
         key = esc(&ctx.project.key),
         title = esc(&page.title),
         meta = latest_meta,
@@ -902,7 +896,7 @@ pub async fn wiki_view_page(state: AppState, req: Request) -> Response {
         content = markdown::render_markdown_page(&body_md, &lctx),
         attachments = attachments_html(&state, &ctx, &page, &attachments)
     );
-    web::page(&page.title.clone(), Some(&ctx.user), &ctx.csrf, &body)
+    web::page_project(&page.title.clone(), Some(&ctx.user), &ctx.csrf, &body, sidebar)
 }
 
 // ---------- history / version view / diff / rollback ----------
@@ -958,9 +952,9 @@ pub async fn wiki_history_page(state: AppState, req: Request) -> Response {
         ));
     }
     drop(conn);
-    let tabs = crate::web::project_tabs(&state, lang, &ctx.project, &ctx.role, "wiki");
+    let sidebar = crate::web::project_sidebar(&state, lang, &ctx.project, &ctx.role, "wiki");
     let body = format!(
-        "{crumbs}{tabs}<h1>{heading}</h1>\
+        "{crumbs}<h1>{heading}</h1>\
          <div class=\"tbl-wrap\"><table class=\"list\"><tr><th>{col_version}</th><th>{col_editor}</th><th>{col_date}</th><th>{col_comment}</th><th></th></tr>{rows}</table></div>",
         crumbs = wiki_crumbs(
             &ctx,
@@ -982,10 +976,9 @@ pub async fn wiki_history_page(state: AppState, req: Request) -> Response {
         col_date = i18n::t(lang, "commits.col.date"),
         col_comment = i18n::t(lang, "common.comment"),
         rows = rows,
-        tabs = tabs
     );
     let title = i18n::t(lang, "wiki.history_page_title");
-    web::page(&title, Some(&ctx.user), &ctx.csrf, &body)
+    web::page_project(&title, Some(&ctx.user), &ctx.csrf, &body, sidebar)
 }
 
 pub async fn wiki_version_page(state: AppState, req: Request) -> Response {
@@ -1011,9 +1004,9 @@ pub async fn wiki_version_page(state: AppState, req: Request) -> Response {
     let lctx = build_link_ctx(&conn, &ctx, Some(&page));
     drop(conn);
     let lang = &ctx.user.locale;
-    let tabs = crate::web::project_tabs(&state, lang, &ctx.project, &ctx.role, "wiki");
+    let sidebar = crate::web::project_sidebar(&state, lang, &ctx.project, &ctx.role, "wiki");
     let body = format!(
-        "{crumbs}{tabs}<h1><a href=\"{base}\">{title}</a>{suffix}</h1>\
+        "{crumbs}<h1><a href=\"{base}\">{title}</a>{suffix}</h1>\
          <p class=\"warn\">{note}</p>{content}",
         crumbs = wiki_crumbs(
             &ctx,
@@ -1038,9 +1031,8 @@ pub async fn wiki_version_page(state: AppState, req: Request) -> Response {
             &[("current", &page.current_version.to_string())]
         ),
         content = markdown::render_markdown_page(&ver.body, &lctx),
-        tabs = tabs
     );
-    web::page(&page.title.clone(), Some(&ctx.user), &ctx.csrf, &body)
+    web::page_project(&page.title.clone(), Some(&ctx.user), &ctx.csrf, &body, sidebar)
 }
 
 /// Line-based diff (LCS) between two texts, rendered like the commit
@@ -1122,9 +1114,9 @@ pub async fn wiki_diff_page(state: AppState, req: Request) -> Response {
         _ => return web::not_found(),
     };
     let lang = &ctx.user.locale;
-    let tabs = crate::web::project_tabs(&state, lang, &ctx.project, &ctx.role, "wiki");
+    let sidebar = crate::web::project_sidebar(&state, lang, &ctx.project, &ctx.role, "wiki");
     let body = format!(
-        "{crumbs}{tabs}<h1>{heading}</h1>{diff}",
+        "{crumbs}<h1>{heading}</h1>{diff}",
         crumbs = wiki_crumbs(
             &ctx,
             vec![
@@ -1150,10 +1142,9 @@ pub async fn wiki_diff_page(state: AppState, req: Request) -> Response {
             ],
         ),
         diff = diff_html(&old.body, &new.body),
-        tabs = tabs
     );
     let title = i18n::t(lang, "wiki.diff_page_title");
-    web::page(&title, Some(&ctx.user), &ctx.csrf, &body)
+    web::page_project(&title, Some(&ctx.user), &ctx.csrf, &body, sidebar)
 }
 
 pub async fn wiki_rollback_submit(state: AppState, req: Request) -> Response {
@@ -1541,13 +1532,12 @@ pub async fn search_page(state: AppState, req: Request) -> Response {
             }
         }
     }
-    let tabs = crate::web::project_tabs(&state, lang, &ctx.project, &ctx.role, "");
+    let sidebar = crate::web::project_sidebar(&state, lang, &ctx.project, &ctx.role, "");
     let body = format!(
-        "{crumbs}{tabs}<h1>{heading}</h1>\
+        "{crumbs}<h1>{heading}</h1>\
          <form method=\"get\" action=\"/{key}/search\"><p>\
          <input name=\"q\" value=\"{q}\" size=\"40\" placeholder=\"{placeholder}\" aria-label=\"{search_label}\"> \
          <button type=\"submit\">{search_label}</button></p></form>{results}",
-        tabs = tabs,
         crumbs = crate::web::project_crumbs(
             lang,
             &ctx.project,
@@ -1564,7 +1554,7 @@ pub async fn search_page(state: AppState, req: Request) -> Response {
         results = results
     );
     let title = i18n::t(lang, "search.title");
-    web::page(&title, Some(&ctx.user), &ctx.csrf, &body)
+    web::page_project(&title, Some(&ctx.user), &ctx.csrf, &body, sidebar)
 }
 
 // ---------- page deletion / restore (soft delete) ----------

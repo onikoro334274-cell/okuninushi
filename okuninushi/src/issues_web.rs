@@ -259,34 +259,55 @@ fn ratio_options(current: i64) -> String {
 
 // ---------- list ----------
 
+/// Parse repeated parameter values into ids, dropping values
+/// that are not numbers and duplicates (order is preserved).
+fn parse_id_list<'a>(values: impl Iterator<Item = &'a str>) -> Vec<i64> {
+    let mut out: Vec<i64> = Vec::new();
+    for v in values {
+        if let Ok(id) = v.parse::<i64>() {
+            if !out.contains(&id) {
+                out.push(id);
+            }
+        }
+    }
+    out
+}
+
+/// Visible row count of a multi-select filter control: enough
+/// rows to pick from without letting a long list (project
+/// members, say) dominate the filter bar.
+fn multi_size(count: usize) -> usize {
+    count.clamp(2, 6)
+}
+
 /// The list page's GET filter, shared by the page, the CSV
-/// export and the saved-filter snapshot.
+/// export and the saved-filter snapshot. Each condition accepts
+/// repeated parameters (`?status=1&status=3`); a single value
+/// keeps working exactly as before.
 fn list_filter(req: &Request) -> IssueFilter {
-    let parse_filter = |name: &str| -> Option<i64> {
-        req.query_get(name).and_then(|v| v.parse::<i64>().ok())
-    };
     IssueFilter {
-        status_id: parse_filter("status"),
-        tracker_id: parse_filter("tracker"),
-        assignee_id: parse_filter("assignee"),
-        priority: parse_filter("priority"),
+        status_ids: parse_id_list(req.query_all("status").into_iter()),
+        tracker_ids: parse_id_list(req.query_all("tracker").into_iter()),
+        assignee_ids: parse_id_list(req.query_all("assignee").into_iter()),
+        priorities: parse_id_list(req.query_all("priority").into_iter()),
     }
 }
 
-/// The filter as a query string (only the set conditions), the
-/// storage format of saved filters and the CSV link's suffix.
+/// The filter as a query string (only the set conditions, one
+/// parameter per value), the storage format of saved filters and
+/// the CSV link's suffix.
 fn filter_params(filter: &IssueFilter) -> String {
     let mut parts: Vec<String> = Vec::new();
-    if let Some(v) = filter.status_id {
+    for v in &filter.status_ids {
         parts.push(format!("status={v}"));
     }
-    if let Some(v) = filter.tracker_id {
+    for v in &filter.tracker_ids {
         parts.push(format!("tracker={v}"));
     }
-    if let Some(v) = filter.assignee_id {
+    for v in &filter.assignee_ids {
         parts.push(format!("assignee={v}"));
     }
-    if let Some(v) = filter.priority {
+    for v in &filter.priorities {
         parts.push(format!("priority={v}"));
     }
     parts.join("&")
@@ -392,20 +413,19 @@ fn list_issues_page_inner(
         ));
     }
     drop(conn);
-    let all_opt = format!("<option value=\"\">{}</option>", i18n::t(lang, "common.all"));
-    let mut tracker_opts = all_opt.clone();
+    let mut tracker_opts = String::new();
     for t in &trackers {
-        let sel = if filter.tracker_id == Some(t.id) { " selected" } else { "" };
+        let sel = if filter.tracker_ids.contains(&t.id) { " selected" } else { "" };
         tracker_opts.push_str(&format!("<option value=\"{}\"{}>{}</option>", t.id, sel, esc(&t.name)));
     }
-    let mut status_opts = all_opt.clone();
+    let mut status_opts = String::new();
     for s in &statuses {
-        let sel = if filter.status_id == Some(s.id) { " selected" } else { "" };
+        let sel = if filter.status_ids.contains(&s.id) { " selected" } else { "" };
         status_opts.push_str(&format!("<option value=\"{}\"{}>{}</option>", s.id, sel, esc(&s.name)));
     }
-    let mut assignee_opts = all_opt.clone();
+    let mut assignee_opts = String::new();
     for (uid, login, display, _r) in &members {
-        let sel = if filter.assignee_id == Some(*uid) { " selected" } else { "" };
+        let sel = if filter.assignee_ids.contains(uid) { " selected" } else { "" };
         assignee_opts.push_str(&format!(
             "<option value=\"{}\"{}>{}</option>",
             uid,
@@ -413,9 +433,9 @@ fn list_issues_page_inner(
             esc(&web::user_label_text(display, login))
         ));
     }
-    let mut priority_opts = all_opt;
+    let mut priority_opts = String::new();
     for p in 1..=4 {
-        let sel = if filter.priority == Some(p) { " selected" } else { "" };
+        let sel = if filter.priorities.contains(&p) { " selected" } else { "" };
         priority_opts.push_str(&format!(
             "<option value=\"{}\"{}>{}</option>",
             p,
@@ -440,7 +460,7 @@ fn list_issues_page_inner(
             format!("/{}/issues", ctx.project.key),
         )],
     );
-    let tabs = crate::web::project_tabs(state, lang, &ctx.project, &ctx.role, "issues");
+    let sidebar = crate::web::project_sidebar(state, lang, &ctx.project, &ctx.role, "issues");
     // ----- saved filters + CSV -----
     let params = filter_params(&filter);
     let csv_href = if params.is_empty() {
@@ -497,13 +517,13 @@ fn list_issues_page_inner(
         saved_html.push_str("</ul>");
     }
     let mut hidden = String::new();
-    for (name, value) in [
-        ("status", filter.status_id),
-        ("tracker", filter.tracker_id),
-        ("assignee", filter.assignee_id),
-        ("priority", filter.priority),
+    for (name, values) in [
+        ("status", &filter.status_ids),
+        ("tracker", &filter.tracker_ids),
+        ("assignee", &filter.assignee_ids),
+        ("priority", &filter.priorities),
     ] {
-        if let Some(v) = value {
+        for v in values {
             hidden.push_str(&format!(
                 "<input type=\"hidden\" name=\"{name}\" value=\"{v}\">"
             ));
@@ -522,12 +542,12 @@ fn list_issues_page_inner(
         save_label = i18n::t(lang, "saved_filter.save"),
     ));
     let body = format!(
-        "{crumbs}{tabs}<h1>{heading}</h1>{new_link}\
+        "{crumbs}<h1>{heading}</h1>{new_link}\
          <form method=\"get\" class=\"filters\" action=\"/{key}/issues\">\
-         <label>{status_label} <select name=\"status\">{status_opts}</select></label> \
-         <label>{tracker_label} <select name=\"tracker\">{tracker_opts}</select></label> \
-         <label>{assignee_label} <select name=\"assignee\">{assignee_opts}</select></label> \
-         <label>{priority_label} <select name=\"priority\">{priority_opts}</select></label> \
+         <label>{status_label} <select name=\"status\" multiple size=\"{status_size}\">{status_opts}</select></label> \
+         <label>{tracker_label} <select name=\"tracker\" multiple size=\"{tracker_size}\">{tracker_opts}</select></label> \
+         <label>{assignee_label} <select name=\"assignee\" multiple size=\"{assignee_size}\">{assignee_opts}</select></label> \
+         <label>{priority_label} <select name=\"priority\" multiple size=\"4\">{priority_opts}</select></label> \
          <button type=\"submit\">{filter_label}</button></form>\
          <p>{count_label} · <a href=\"{csv_href}\">{csv_label}</a> · <a href=\"/{key}/issues/triage\">{triage_label}</a></p>\
          <div class=\"tbl-wrap\"><table class=\"list\" data-kbd-list><tr><th>#</th><th>{tracker_label}</th><th>{status_label}</th><th>{priority_label}</th>\
@@ -541,10 +561,13 @@ fn list_issues_page_inner(
         key = esc(&ctx.project.key),
         status_label = i18n::t(lang, "common.status"),
         status_opts = status_opts,
+        status_size = multi_size(statuses.len()),
         tracker_label = i18n::t(lang, "common.tracker"),
         tracker_opts = tracker_opts,
+        tracker_size = multi_size(trackers.len()),
         assignee_label = i18n::t(lang, "common.assignee"),
         assignee_opts = assignee_opts,
+        assignee_size = multi_size(members.len()),
         priority_label = i18n::t(lang, "common.priority"),
         priority_opts = priority_opts,
         filter_label = i18n::t(lang, "common.filter"),
@@ -557,14 +580,13 @@ fn list_issues_page_inner(
         milestone_label = i18n::t(lang, "milestone.title"),
         rows = rows,
         crumbs = crumbs,
-        tabs = tabs,
         csv_href = esc(&csv_href),
         csv_label = i18n::t(lang, "issue_list.csv"),
         triage_label = i18n::t(lang, "triage.link"),
         saved = saved_html
     );
     let title = i18n::t(lang, "issue_list.title");
-    let mut resp = web::page(&title, Some(&ctx.user), &ctx.csrf, &body);
+    let mut resp = web::page_project(&title, Some(&ctx.user), &ctx.csrf, &body, sidebar);
     resp.status = status_code;
     resp
 }
@@ -665,12 +687,11 @@ pub async fn triage_issues_page(state: AppState, req: Request) -> Response {
             ),
         ],
     );
-    let tabs = crate::web::project_tabs(&state, lang, &ctx.project, &ctx.role, "issues");
+    let sidebar = crate::web::project_sidebar(&state, lang, &ctx.project, &ctx.role, "issues");
     let body = format!(
-        "{crumbs}{tabs}<h1>{heading}</h1><p>{desc}</p>{table}\
+        "{crumbs}<h1>{heading}</h1><p>{desc}</p>{table}\
          <p><a href=\"/{key}/issues\">{back}</a></p>",
         crumbs = crumbs,
-        tabs = tabs,
         heading = i18n::tf(
             lang,
             "triage.heading",
@@ -682,7 +703,7 @@ pub async fn triage_issues_page(state: AppState, req: Request) -> Response {
         back = i18n::t(lang, "triage.back"),
     );
     let title = i18n::t(lang, "triage.title");
-    web::page(&title, Some(&ctx.user), &ctx.csrf, &body)
+    web::page_project(&title, Some(&ctx.user), &ctx.csrf, &body, sidebar)
 }
 
 // ---------- CSV export ----------
@@ -785,15 +806,14 @@ pub async fn save_issue_filter_submit(state: AppState, req: Request) -> Response
         let msg = i18n::t(&ctx.user.locale, "saved_filter.error.name_required");
         return list_issues_page_inner(&state, &req, Some(msg), 400);
     }
-    // The snapshot is rebuilt from the posted hidden fields, so
-    // what gets stored is exactly the filter the user was looking
-    // at when they pressed save.
-    let parse = |n: &str| field(&form, n).trim().parse::<i64>().ok();
+    // The snapshot is rebuilt from the posted hidden fields (one
+    // per selected value), so what gets stored is exactly the
+    // filter the user was looking at when they pressed save.
     let filter = IssueFilter {
-        status_id: parse("status"),
-        tracker_id: parse("tracker"),
-        assignee_id: parse("assignee"),
-        priority: parse("priority"),
+        status_ids: parse_id_list(req.form_all("status").iter().map(|s| s.as_str())),
+        tracker_ids: parse_id_list(req.form_all("tracker").iter().map(|s| s.as_str())),
+        assignee_ids: parse_id_list(req.form_all("assignee").iter().map(|s| s.as_str())),
+        priorities: parse_id_list(req.form_all("priority").iter().map(|s| s.as_str())),
     };
     let params = filter_params(&filter);
     {
@@ -1348,15 +1368,14 @@ fn render_new_issue_page(
             ),
         ],
     );
-    let tabs = crate::web::project_tabs(state, lang, &ctx.project, &ctx.role, "issues");
+    let sidebar = crate::web::project_sidebar(state, lang, &ctx.project, &ctx.role, "issues");
     let copy_hidden = copy_from
         .map(|id| format!("<input type=\"hidden\" name=\"copy_from\" value=\"{}\">", id))
         .unwrap_or_default();
     let body = format!(
-        "{}{}<h1>{}</h1>{}{}<form method=\"post\" class=\"vform\" action=\"/{}/issues\">{}{}{}\
+        "{}<h1>{}</h1>{}{}<form method=\"post\" class=\"vform\" action=\"/{}/issues\">{}{}{}\
          <p><button type=\"submit\" class=\"btn-primary\">{}</button></p></form>",
         crumbs,
-        tabs,
         i18n::t(lang, "issue_new.title"),
         error_summary(lang, errors),
         picker,
@@ -1367,7 +1386,7 @@ fn render_new_issue_page(
         i18n::t(lang, "common.create")
     );
     let title = i18n::t(lang, "issue_new.title");
-    let mut resp = web::page(&title, Some(&ctx.user), &ctx.csrf, &body);
+    let mut resp = web::page_project(&title, Some(&ctx.user), &ctx.csrf, &body, sidebar);
     resp.status = status;
     resp
 }
@@ -2236,12 +2255,11 @@ fn render_issue_detail(
             ),
         ],
     );
-    let tabs = crate::web::project_tabs(state, lang, &ctx.project, &ctx.role, "issues");
+    let sidebar = crate::web::project_sidebar(state, lang, &ctx.project, &ctx.role, "issues");
     let body = format!(
-        "{crumbs}{tabs}<h1><a href=\"/{key}/issues\">{back}</a> #{num}: {subject}</h1>{meta}{copy_link}\
+        "{crumbs}<h1><a href=\"/{key}/issues\">{back}</a> #{num}: {subject}</h1>{meta}{copy_link}\
          <h2>{desc_title}</h2>{desc}{commits}{pulls}{relations}{milestone}{journals}{ai_activity}{time}{forms}",
         crumbs = crumbs,
-        tabs = tabs,
         key = esc(&ctx.project.key),
         back = i18n::t(lang, "issue_list.title"),
         num = issue.number,
@@ -2263,11 +2281,12 @@ fn render_issue_detail(
         time = time_html,
         forms = forms
     );
-    web::page(
+    web::page_project(
         &format!("#{} {}", issue.number, issue.subject),
         Some(&ctx.user),
         &ctx.csrf,
         &body,
+        sidebar,
     )
 }
 
@@ -2331,15 +2350,14 @@ fn render_issue_edit_page(
             ),
         ],
     );
-    let tabs = crate::web::project_tabs(state, lang, &ctx.project, &ctx.role, "issues");
+    let sidebar = crate::web::project_sidebar(state, lang, &ctx.project, &ctx.role, "issues");
     let body = format!(
-        "{crumbs}{tabs}<h1>{edit_title}: #{num} {subject}</h1>{summary}\
+        "{crumbs}<h1>{edit_title}: #{num} {subject}</h1>{summary}\
          <form method=\"post\" class=\"vform\" action=\"/{key}/issues/{num}/update\">{csrf}\
          <p><label>{status_label} <select id=\"field-status_id\" name=\"status_id\">{status_opts}</select></label>{status_err}</p>\
          {fields}\
          <p><button type=\"submit\" class=\"btn-primary\">{update_label}</button></p></form>",
         crumbs = crumbs,
-        tabs = tabs,
         edit_title = i18n::t(lang, "common.edit"),
         num = issue.number,
         subject = esc(&issue.subject),
@@ -2362,7 +2380,7 @@ fn render_issue_edit_page(
         update_label = i18n::t(lang, "common.update")
     );
     let title = i18n::t(lang, "common.edit");
-    let mut resp = web::page(&title, Some(&ctx.user), &ctx.csrf, &body);
+    let mut resp = web::page_project(&title, Some(&ctx.user), &ctx.csrf, &body, sidebar);
     resp.status = 400;
     resp
 }
@@ -3168,9 +3186,9 @@ fn render_time_entry_edit(
             ),
         ],
     );
-    let tabs = crate::web::project_tabs(state, lang, &ctx.project, &ctx.role, "issues");
+    let sidebar = crate::web::project_sidebar(state, lang, &ctx.project, &ctx.role, "issues");
     let body = format!(
-        "{crumbs}{tabs}<h1>{heading}</h1>{summary}\
+        "{crumbs}<h1>{heading}</h1>{summary}\
          <form method=\"post\" action=\"/{key}/issues/{num}/time_entries/{eid}/update\">{csrf}\
          <p><label>{date_label} <input type=\"date\" id=\"field-spent_on\" name=\"spent_on\" value=\"{spent_on}\"></label>{spent_err}</p>\
          <p><label>{hours_label} <input id=\"field-hours\" name=\"hours\" size=\"5\" value=\"{hours}\"></label>{unit_note}{hours_err}</p>\
@@ -3207,10 +3225,9 @@ fn render_time_entry_edit(
         comment = esc(&values.comment),
         update_label = i18n::t(lang, "common.update"),
         crumbs = crumbs,
-        tabs = tabs
     );
     let title = i18n::t(lang, "time_edit.page_title");
-    let mut resp = web::page(&title, Some(&ctx.user), &ctx.csrf, &body);
+    let mut resp = web::page_project(&title, Some(&ctx.user), &ctx.csrf, &body, sidebar);
     resp.status = status;
     resp
 }
@@ -3346,9 +3363,9 @@ pub async fn time_report_page(state: AppState, req: Request) -> Response {
             format!("/{}/time_entries", ctx.project.key),
         )],
     );
-    let tabs = crate::web::project_tabs(&state, lang, &ctx.project, &ctx.role, "time");
+    let sidebar = crate::web::project_sidebar(&state, lang, &ctx.project, &ctx.role, "time");
     let body = format!(
-        "{crumbs}{tabs}<h1>{heading}</h1>\
+        "{crumbs}<h1>{heading}</h1>\
          <p><a href=\"/{key}/time_entries/sheet\">{sheet_link}</a></p>\
          <h2>{by_issue}</h2>\
          <div class=\"tbl-wrap\"><table class=\"list\"><tr><th>#</th><th>{subject_label}</th><th class=\"num\">{est_label}</th><th class=\"num\">{spent_label}</th><th class=\"num\">{diff_label}</th></tr>{issue_rows}\
@@ -3381,10 +3398,9 @@ pub async fn time_report_page(state: AppState, req: Request) -> Response {
         month_label = i18n::t(lang, "report.col.month"),
         month_rows = month_rows,
         crumbs = crumbs,
-        tabs = tabs
     );
     let title = i18n::t(lang, "report.page_title");
-    web::page(&title, Some(&ctx.user), &ctx.csrf, &body)
+    web::page_project(&title, Some(&ctx.user), &ctx.csrf, &body, sidebar)
 }
 
 // ---------- monthly timesheet ----------
@@ -3833,9 +3849,9 @@ pub async fn timesheet_page(state: AppState, req: Request) -> Response {
             (i18n::t(lang, "sheet.title").to_string(), format!("/{}/time_entries/sheet?month={}", ctx.project.key, ym)),
         ],
     );
-    let tabs = crate::web::project_tabs(&state, lang, &ctx.project, &ctx.role, "time");
+    let sidebar = crate::web::project_sidebar(&state, lang, &ctx.project, &ctx.role, "time");
     let body = format!(
-        "{crumbs}{tabs}<h1>{heading}</h1>\
+        "{crumbs}<h1>{heading}</h1>\
          <p class=\"sheet-nav\"><a href=\"/{key}/time_entries/sheet?month={prev}\">{prev_label}</a> \
          <strong>{ym}</strong> \
          <a href=\"/{key}/time_entries/sheet?month={next}\">{next_label}</a> · \
@@ -3844,7 +3860,6 @@ pub async fn timesheet_page(state: AppState, req: Request) -> Response {
          <div class=\"tbl-wrap\"><table class=\"list sheet\">\
          {header}{rows}{totals}</table></div>{legend}{issue_section}{details_section}{memos_section}",
         crumbs = crumbs,
-        tabs = tabs,
         heading = i18n::tf(lang, "sheet.heading", &[("month", &ym)]),
         key = esc(&ctx.project.key),
         prev = shift_month(&ym, -1),
@@ -3863,7 +3878,7 @@ pub async fn timesheet_page(state: AppState, req: Request) -> Response {
         memos_section = memos_section,
     );
     let title = i18n::t(lang, "sheet.title");
-    web::page(&title, Some(&ctx.user), &ctx.csrf, &body)
+    web::page_project(&title, Some(&ctx.user), &ctx.csrf, &body, sidebar)
 }
 
 // ---------- timesheet CSV download ----------

@@ -80,6 +80,16 @@ impl Request {
             .map(|(_, v)| v.as_str())
     }
 
+    /// All values of a repeated query parameter, in order
+    /// (`?status=1&status=3` yields both). Empty when absent.
+    pub fn query_all(&self, name: &str) -> Vec<&str> {
+        self.query
+            .iter()
+            .filter(|(k, _)| k == name)
+            .map(|(_, v)| v.as_str())
+            .collect()
+    }
+
     pub fn cookie(&self, name: &str) -> Option<String> {
         let raw = self.headers.get("cookie")?;
         for part in raw.split(';') {
@@ -104,6 +114,18 @@ impl Request {
     /// Parse the buffered body as application/x-www-form-urlencoded.
     pub fn form(&self) -> HashMap<String, String> {
         crate::http::pairs_to_map(&parse_pairs(&String::from_utf8_lossy(self.body())))
+    }
+
+    /// All values of a repeated form field, in order. Unlike
+    /// `form`, which keeps only the first value per name, this
+    /// preserves every occurrence (e.g. one hidden field per
+    /// selected value of a multi-valued filter).
+    pub fn form_all(&self, name: &str) -> Vec<String> {
+        parse_pairs(&String::from_utf8_lossy(self.body()))
+            .into_iter()
+            .filter(|(k, _)| k == name)
+            .map(|(_, v)| v)
+            .collect()
     }
 
     /// Take the streaming body (only for routes declared streaming).
@@ -530,10 +552,33 @@ mod tests {
         assert_eq!(req.param("key"), Some("demo"));
         assert_eq!(req.param("missing"), None);
         assert_eq!(req.query_get("status"), Some("2"));
+        assert_eq!(req.query_all("status"), vec!["2"]);
+        assert_eq!(req.query_all("missing"), Vec::<&str>::new());
         assert_eq!(req.query_get("q"), Some("a b"));
         assert_eq!(req.cookie("okuninushi_session").as_deref(), Some("abc123"));
         assert_eq!(req.cookie("theme").as_deref(), Some("dark"));
         assert_eq!(req.cookie("nope"), None);
+    }
+
+    #[test]
+    fn repeated_query_and_form_values_are_all_kept() {
+        let mut req = Request::new(
+            "POST".to_string(),
+            "/demo/issues".to_string(),
+            "/demo/issues?status=1&status=3&tracker=2".to_string(),
+            crate::http::parse_pairs("status=1&status=3&tracker=2"),
+            Headers::new(),
+            "127.0.0.1:40000".parse().unwrap(),
+        );
+        // query_get still returns the first value; query_all returns all.
+        assert_eq!(req.query_get("status"), Some("1"));
+        assert_eq!(req.query_all("status"), vec!["1", "3"]);
+        assert_eq!(req.query_all("tracker"), vec!["2"]);
+        req.set_buffered(b"status=5&name=x&status=7".to_vec());
+        assert_eq!(req.form_all("status"), vec!["5".to_string(), "7".to_string()]);
+        assert_eq!(req.form_all("missing"), Vec::<String>::new());
+        // The map view keeps its first-value-wins behaviour.
+        assert_eq!(req.form().get("status").map(|s| s.as_str()), Some("5"));
     }
 
     #[test]

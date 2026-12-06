@@ -144,6 +144,10 @@ repo.create_failed: Failed to create the repository
 repo.empty: No commits yet. Create one locally and push it.
 repo.root: Root
 repo.tree: Tree
+repo.clone: Clone
+repo.copy: Copy
+repo.copied: Copied
+repo.nav: Repository
 
 # ---- API tokens ----
 tokens.col.created: Created
