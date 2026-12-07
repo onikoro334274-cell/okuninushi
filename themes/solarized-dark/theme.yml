@@ -1,0 +1,9 @@
+# solarized-dark theme manifest (optional).
+#
+# When a theme folder contains this file, the /admin/theme page
+# lists the theme by `name` (with `description` alongside) instead
+# of the folder name. Themes without a manifest are listed by
+# folder name. The format is the same flat YAML subset as
+# plugin.yml: one `key: value` per line.
+name: Solarized Dark
+description: Solarized公式パレット（base03背景）のダークテーマ

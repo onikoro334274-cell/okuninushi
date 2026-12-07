@@ -33,14 +33,26 @@ struct Ctx {
 fn load(state: &AppState, req: &Request) -> Result<Ctx, Response> {
     let user = web::require_user(state, &req.headers)?;
     let key = req.param("key").unwrap_or("").to_string();
-    let (project, role) = web::load_project_for(state, &user, &key).ok_or_else(web::not_found)?;
     let repo_name = req.param("repo").unwrap_or("").to_string();
+    let (project, role) = match web::load_project_for(state, &user, &key) {
+        Some(pr) => pr,
+        None => {
+            return Err(web::moved_repo_response(state, req, &user, &key, &repo_name));
+        }
+    };
     let repo = {
         let conn = state.db.lock().unwrap();
         db::repo_by_name(&conn, project.id, &repo_name)
             .ok()
             .flatten()
-            .ok_or_else(web::not_found)?
+    };
+    let repo = match repo {
+        Some(r) => r,
+        None => {
+            return Err(web::moved_repo_response(
+                state, req, &user, &key, &repo_name,
+            ));
+        }
     };
     let disk = state.config.repos_dir.join(&repo.disk_path);
     Ok(Ctx {
@@ -289,6 +301,137 @@ pub async fn pipelines_page(state: AppState, req: Request) -> Response {
         manual_form
     );
     web::page_project(&i18n::t(&lang, "ci.title"), Some(&ctx.user), &ctx.csrf, &body, sidebar)
+}
+
+/// Project-level pipeline list (DESIGN.md 5.41): every pipeline
+/// of every repository in the project, newest first, with the
+/// runners that claimed its jobs — the cross-repository answer to
+/// "what happened to CI" that the per-repository list cannot give.
+pub async fn project_pipelines_page(state: AppState, req: Request) -> Response {
+    let user = match web::require_user(&state, &req.headers) {
+        Ok(u) => u,
+        Err(r) => return r,
+    };
+    let key = req.param("key").unwrap_or("").to_string();
+    let (project, role) = match web::load_project_for(&state, &user, &key) {
+        Some(v) => v,
+        None => return web::not_found(),
+    };
+    let csrf = futsunushi::csrf_token(&req.headers);
+    let lang = user.locale.clone();
+    let (pipelines, repo_names, actor_names, runner_names) = {
+        let conn = state.db.lock().unwrap();
+        let ps = db::list_ci_pipelines_for_project(&conn, project.id, 100)
+            .unwrap_or_default();
+        let repo_names: std::collections::HashMap<i64, String> =
+            db::repos_for_project(&conn, project.id)
+                .unwrap_or_default()
+                .iter()
+                .map(|r| (r.id, r.name.clone()))
+                .collect();
+        let runner_names: std::collections::HashMap<i64, String> =
+            db::list_hayatamas(&conn)
+                .unwrap_or_default()
+                .iter()
+                .map(|r| (r.id, r.name.clone()))
+                .collect();
+        let mut actors = std::collections::HashMap::new();
+        for p in &ps {
+            if let Ok(Some(u)) = db::user_by_id(&conn, p.actor_id) {
+                actors.insert(p.actor_id, u.login.clone());
+            }
+        }
+        (ps, repo_names, actors, runner_names)
+    };
+    // Which runners claimed each pipeline's jobs (names in job
+    // order, duplicates removed). Needs its own lock pass because
+    // it reads ci_jobs per pipeline.
+    let pipeline_runners: std::collections::HashMap<i64, Vec<String>> = {
+        let conn = state.db.lock().unwrap();
+        let mut out = std::collections::HashMap::new();
+        for p in &pipelines {
+            let mut names: Vec<String> = Vec::new();
+            if let Ok(jobs) = db::list_ci_jobs(&conn, p.id) {
+                for j in &jobs {
+                    if j.runner_id > 0 {
+                        if let Some(n) = runner_names.get(&j.runner_id) {
+                            if !names.contains(n) {
+                                names.push(n.clone());
+                            }
+                        }
+                    }
+                }
+            }
+            out.insert(p.id, names);
+        }
+        out
+    };
+    let mut rows = String::new();
+    for p in &pipelines {
+        let repo_name = repo_names.get(&p.repo_id).cloned().unwrap_or_default();
+        let short_sha: String = p.sha.chars().take(8).collect();
+        let runners = pipeline_runners
+            .get(&p.id)
+            .map(|v| v.join(", "))
+            .unwrap_or_default();
+        let runners = if runners.is_empty() { "—".to_string() } else { runners };
+        rows.push_str(&format!(
+            "<tr><td><a href=\"/{}/{}/pipelines\">{}</a></td>\
+             <td><a href=\"/{}/{}/pipelines/{}\">#{}</a></td><td>{}</td><td>{}</td><td>{}</td>\
+             <td><a href=\"/{}/{}/commit/{}\"><code>{}</code></a></td><td>{}</td><td>{}</td><td>{}</td><td>{}</td></tr>",
+            esc(&project.key),
+            esc(&repo_name),
+            esc(&repo_name),
+            esc(&project.key),
+            esc(&repo_name),
+            p.number,
+            p.number,
+            status_badge(&lang, &p.status),
+            esc(&event_label(&lang, p)),
+            esc(&p.ref_name),
+            esc(&project.key),
+            esc(&repo_name),
+            esc(&p.sha),
+            esc(&short_sha),
+            esc(&runners),
+            esc(actor_names.get(&p.actor_id).map(|s| s.as_str()).unwrap_or("")),
+            web::fmt_ts(p.created_at),
+            fmt_duration(p.started_at, p.finished_at),
+        ));
+    }
+    let table = if pipelines.is_empty() {
+        format!(
+            "<div class=\"blankslate\"><p>{}</p><p>{}</p></div>",
+            i18n::t(&lang, "ci.empty"),
+            i18n::t(&lang, "ci.empty_note")
+        )
+    } else {
+        format!(
+            "<div class=\"tbl-wrap\"><table class=\"list\"><tr><th>{}</th><th>{}</th><th>{}</th><th>{}</th><th>{}</th><th>{}</th><th>{}</th><th>{}</th><th>{}</th><th>{}</th></tr>{}</table></div>",
+            i18n::t(&lang, "ci.col.repo"),
+            i18n::t(&lang, "ci.col.number"),
+            i18n::t(&lang, "ci.col.status"),
+            i18n::t(&lang, "ci.col.event"),
+            i18n::t(&lang, "ci.col.branch"),
+            i18n::t(&lang, "ci.col.commit"),
+            i18n::t(&lang, "ci.col.runner"),
+            i18n::t(&lang, "ci.col.actor"),
+            i18n::t(&lang, "ci.col.created"),
+            i18n::t(&lang, "ci.col.duration"),
+            rows
+        )
+    };
+    let crumbs = web::project_crumbs(
+        &lang,
+        &project,
+        vec![(
+            i18n::t(&lang, "ci.title"),
+            format!("/{}/pipelines", project.key),
+        )],
+    );
+    let sidebar = web::project_sidebar(&state, &lang, &project, &role, "pipelines");
+    let body = format!("{crumbs}<h1>{}</h1>{table}", i18n::t(&lang, "ci.title"));
+    web::page_project(&i18n::t(&lang, "ci.title"), Some(&user), &csrf, &body, sidebar)
 }
 
 pub async fn pipeline_manual_run(state: AppState, req: Request) -> Response {
@@ -1182,10 +1325,13 @@ fn render_runners_page(
     new_token: Option<(&str, &str)>, // (runner name, raw token)
 ) -> Response {
     let lang = &user.locale;
-    let (runners, projects, scopes, pending_total) = {
+    let (runners, projects, scopes, pending_total, recent_jobs, job_links) = {
         let conn = state.db.lock().unwrap();
         let runners = db::list_hayatamas(&conn).unwrap_or_default();
-        let projects = db::projects_for_user(&conn, user.id, true).unwrap_or_default();
+        // Sorted by key so the scope checkboxes read in a
+        // stable, scannable order (DESIGN.md 5.41).
+        let mut projects = db::projects_for_user(&conn, user.id, true).unwrap_or_default();
+        projects.sort_by(|a, b| a.key.cmp(&b.key));
         let mut scopes = std::collections::HashMap::new();
         for r in &runners {
             scopes.insert(r.id, db::hayatama_project_scope(&conn, r.id).unwrap_or_default());
@@ -1193,7 +1339,36 @@ fn render_runners_page(
         // Waiting jobs across all projects, so an
         // admin can see whether starting a runner is worthwhile.
         let (pending_total, _) = db::count_pending_ci_jobs(&conn).unwrap_or((0, Vec::new()));
-        (runners, projects, scopes, pending_total)
+        // Recent jobs per runner, with the link target of each
+        // job's pipeline resolved once (DESIGN.md 5.41):
+        // pipeline_id -> (project key, repository name, number).
+        let mut recent_jobs: std::collections::HashMap<i64, Vec<db::CiJob>> =
+            std::collections::HashMap::new();
+        let mut job_links: std::collections::HashMap<i64, (String, String, i64)> =
+            std::collections::HashMap::new();
+        for r in &runners {
+            let jobs = db::list_recent_ci_jobs_for_runner(&conn, r.id, 5)
+                .unwrap_or_default();
+            for j in &jobs {
+                if !job_links.contains_key(&j.pipeline_id) {
+                    if let Ok(Some(p)) = db::ci_pipeline_by_id(&conn, j.pipeline_id) {
+                        let pkey = db::project_by_id(&conn, p.project_id)
+                            .ok()
+                            .flatten()
+                            .map(|x| x.key)
+                            .unwrap_or_default();
+                        let rname = db::repo_by_id(&conn, p.repo_id)
+                            .ok()
+                            .flatten()
+                            .map(|x| x.name)
+                            .unwrap_or_default();
+                        job_links.insert(p.id, (pkey, rname, p.number));
+                    }
+                }
+            }
+            recent_jobs.insert(r.id, jobs);
+        }
+        (runners, projects, scopes, pending_total, recent_jobs, job_links)
     };
     let now = db::now_unix();
     let mut rows = String::new();
@@ -1218,15 +1393,46 @@ fn render_runners_page(
                 .collect::<Vec<_>>()
                 .join(", ")
         };
+        // Scope picker (DESIGN.md 5.41): a filterable grid with
+        // select-all / clear-all and a live selected count,
+        // wired by /assets/scope.js. Without JS it degrades to
+        // the plain checkbox form it always was. The checkbox
+        // markup itself is unchanged (`scope_<id>` + key label),
+        // and select-all / clear-all apply to the projects the
+        // filter currently shows.
+        let count_text = i18n::tf(
+            lang,
+            "ci.runners.projects.selected",
+            &[
+                ("selected", &scope.len().to_string()),
+                ("total", &projects.len().to_string()),
+            ],
+        );
         let mut boxes = String::new();
+        boxes.push_str(&format!(
+            "<div class=\"scope-box\" data-scope-box>\
+             <div class=\"scope-tools\">\
+             <input type=\"search\" class=\"scope-filter\" data-scope-filter placeholder=\"{f}\" aria-label=\"{f}\"> \
+             <button type=\"button\" data-scope-all>{}</button> \
+             <button type=\"button\" data-scope-none>{}</button> \
+             <span class=\"scope-count\" data-scope-count data-template=\"{}\">{}</span></div>\
+             <div class=\"scope-grid\">",
+            i18n::t(lang, "ci.runners.projects.select_all"),
+            i18n::t(lang, "ci.runners.projects.select_none"),
+            esc(&i18n::t(lang, "ci.runners.projects.selected")),
+            esc(&count_text),
+            f = esc(&i18n::t(lang, "ci.runners.projects.filter")),
+        ));
         for p in &projects {
             let checked = if scope.contains(&p.id) { " checked" } else { "" };
             boxes.push_str(&format!(
-                "<label><input type=\"checkbox\" name=\"scope_{}\"{checked}> {}</label> ",
+                "<label data-scope-item=\"{}\"><input type=\"checkbox\" name=\"scope_{}\"{checked}> {}</label>",
+                esc(&p.key),
                 p.id,
                 esc(&p.key)
             ));
         }
+        boxes.push_str("</div></div>");
         rows.push_str(&format!(
             "<tr><td>{}</td><td>{}</td><td>{}</td><td>{}</td>\
              <td>{}<form method=\"post\" action=\"/admin/runners/{}/projects\">{}{}\
@@ -1246,6 +1452,68 @@ fn render_runners_page(
             web::csrf_field(csrf),
             i18n::t(lang, "common.delete")
         ));
+        // Recent jobs this runner claimed (DESIGN.md 5.41), so
+        // what a runner has been doing is visible where the
+        // runner itself is managed.
+        let jobs = recent_jobs.get(&r.id).cloned().unwrap_or_default();
+        if !jobs.is_empty() {
+            let mut jrows = String::new();
+            for j in &jobs {
+                let (pkey, rname, number) = job_links
+                    .get(&j.pipeline_id)
+                    .cloned()
+                    .unwrap_or_default();
+                let started = if j.started_at > 0 {
+                    web::fmt_ts(j.started_at)
+                } else {
+                    "—".to_string()
+                };
+                let finished = if j.finished_at > 0 {
+                    web::fmt_ts(j.finished_at)
+                } else {
+                    "—".to_string()
+                };
+                let log_link = if j.log_bytes > 0 || j.status == "running" {
+                    format!(
+                        " · <a href=\"/{}/{}/pipelines/{}/jobs/{}/log\">{}</a>",
+                        esc(&pkey),
+                        esc(&rname),
+                        number,
+                        j.id,
+                        i18n::t(lang, "ci.log.title")
+                    )
+                } else {
+                    String::new()
+                };
+                jrows.push_str(&format!(
+                    "<tr><td>{}</td><td>{}</td>\
+                     <td><a href=\"/{}/{}/pipelines/{}\">{} / {} #{}</a>{}</td>\
+                     <td>{}</td><td>{}</td></tr>",
+                    esc(&j.name),
+                    status_badge(lang, &j.status),
+                    esc(&pkey),
+                    esc(&rname),
+                    number,
+                    esc(&pkey),
+                    esc(&rname),
+                    number,
+                    log_link,
+                    started,
+                    finished
+                ));
+            }
+            rows.push_str(&format!(
+                "<tr class=\"runner-jobs\"><td colspan=\"6\"><strong>{}</strong>\
+                 <table class=\"list\"><tr><th>{}</th><th>{}</th><th>{}</th><th>{}</th><th>{}</th></tr>{}</table></td></tr>",
+                i18n::t(lang, "ci.runners.recent_jobs"),
+                i18n::t(lang, "ci.col.job"),
+                i18n::t(lang, "ci.col.status"),
+                i18n::t(lang, "ci.title"),
+                i18n::t(lang, "ci.col.started"),
+                i18n::t(lang, "ci.col.finished"),
+                jrows
+            ));
+        }
     }
     let table = if runners.is_empty() {
         format!(
@@ -1284,7 +1552,8 @@ fn render_runners_page(
          <h2>{}</h2><form method=\"post\" action=\"/admin/runners\">{}\
          <p><label>{} <input name=\"name\" required maxlength=\"64\"></label> \
          <label>{} <input name=\"description\" maxlength=\"200\"></label> \
-         <button type=\"submit\">{}</button></p></form>",
+         <button type=\"submit\">{}</button></p></form>\
+         <script src=\"/assets/scope.js\" defer></script>",
         i18n::t(lang, "ci.runners.title"),
         i18n::t(lang, "ci.runners.note"),
         i18n::t(lang, "ci.runners.projects.note"),

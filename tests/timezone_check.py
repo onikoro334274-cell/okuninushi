@@ -12,6 +12,11 @@ Boots the release binary in three configurations and verifies:
       sees that zone even when the site default is UTC, other
       users still see the site default, and an invalid value is
       rejected instead of stored;
+  site setting: a site admin can save a site default time zone
+      on /admin/site (site_settings key `timezone`); it beats
+      the OKUNINUSHI_TIMEZONE environment value, a user's own
+      setting still beats it, an invalid value is rejected, and
+      clearing it falls back to the environment value;
   (b) date boundary: with a user zone whose local date differs
       from the UTC date right now (chosen from the current UTC
       hour so the test is deterministic at any time of day), the
@@ -356,6 +361,69 @@ def main() -> int:
         check("site +09:00 renders the offset as the label",
               status == 200 and bool(stamps) and all(lbl == "+09:00" for _, lbl in stamps),
               f"status={status} stamps={stamps[:3]}")
+
+        # ---------- site setting (admin screen) beats the env ----------
+        port4 = boot("site-setting", {"OKUNINUSHI_TIMEZONE": "+03:00"})
+        admin4, _i4, _p4 = seed_project_with_issue(port4)
+        status, _, body = admin4.get("/demo/issues/1")
+        stamps = page_timestamps(body)
+        check("before any site setting, the env value (+03:00) applies",
+              status == 200 and bool(stamps) and all(lbl == "+03:00" for _, lbl in stamps),
+              f"status={status} stamps={stamps[:3]}")
+        status, _, body = admin4.get("/admin/site")
+        check("admin site page has a time zone field showing the env value as env-sourced",
+              status == 200 and 'name="timezone"' in body
+              and "+03:00" in body and "OKUNINUSHI_TIMEZONE" in body,
+              f"status={status}")
+        status, _, _ = admin4.post("/admin/site/timezone",
+                                   admin4.form(timezone="Asia/Tokyo"))
+        check("admin can save Asia/Tokyo as the site default",
+              status == 303, f"status={status}")
+        status, _, body = admin4.get("/demo/issues/1")
+        stamps = page_timestamps(body)
+        check("site setting beats the env value (JST, not +03:00)",
+              status == 200 and bool(stamps) and all(lbl == "JST" for _, lbl in stamps),
+              f"status={status} stamps={stamps[:3]}")
+        status, _, body = admin4.get("/admin/site")
+        check("admin site page shows the saved site setting in the field",
+              status == 200 and 'value="Asia/Tokyo"' in body,
+              f"status={status}")
+        # A user's own setting still wins over the site setting,
+        # and the user settings page names the effective site
+        # default in its note.
+        dev4 = register(port4, "dev4")
+        status, _, _ = admin4.post("/demo/members", admin4.form(
+            login="dev4", role="developer"))
+        assert status == 303
+        status, _, body = dev4.get("/settings")
+        check("user settings page names the effective site default (Asia/Tokyo)",
+              status == 200 and "Asia/Tokyo (JST)" in body,
+              f"status={status}")
+        status, _, _ = dev4.post("/settings/timezone",
+                                 dev4.form(timezone="America/New_York"))
+        assert status == 303, f"set user zone: {status}"
+        status, _, body = dev4.get("/demo/issues/1")
+        stamps = page_timestamps(body)
+        check("user setting beats the site setting (EST, not JST)",
+              status == 200 and bool(stamps) and all(lbl == "EST" for _, lbl in stamps),
+              f"status={status} stamps={stamps[:3]}")
+        status, _, body = admin4.post("/admin/site/timezone",
+                                      admin4.form(timezone="Mars/Olympus"))
+        check("an invalid site time zone is rejected with an error page",
+              status == 200 and "タイムゾーン" in body, f"status={status}")
+        status, _, body = admin4.get("/demo/issues/1")
+        stamps = page_timestamps(body)
+        check("the rejected site value was not stored (still JST)",
+              bool(stamps) and all(lbl == "JST" for _, lbl in stamps),
+              f"stamps={stamps[:3]}")
+        status, _, _ = admin4.post("/admin/site/timezone", admin4.form(timezone=""))
+        check("clearing the site setting is accepted", status == 303,
+              f"status={status}")
+        status, _, body = admin4.get("/demo/issues/1")
+        stamps = page_timestamps(body)
+        check("after clearing, the env value (+03:00) applies again",
+              bool(stamps) and all(lbl == "+03:00" for _, lbl in stamps),
+              f"stamps={stamps[:3]}")
 
     finally:
         for proc in servers:

@@ -5,7 +5,10 @@
 //! `registration_open` — "1" / "0", absent = open — editable at
 //! runtime, unlike the older `OKUNINUSHI_ALLOW_REGISTRATION`
 //! environment switch, which remains as a hard kill switch that
-//! always wins), and the SMTP configuration for the optional mail
+//! always wins), the site default display time zone (key
+//! `timezone`; absent = the `OKUNINUSHI_TIMEZONE` environment
+//! value, see tz.rs for the resolution order), and the SMTP
+//! configuration for the optional mail
 //! notifications (keys `smtp_*`, the password is never
 //! shown again after saving — the webhook-secret rule).
 
@@ -127,13 +130,56 @@ fn render_page(state: &AppState, user: &db::User, csrf: &str, error: Option<&str
         i18n::t(lang, "admin.site.password_change.note"),
         i18n::t(lang, "common.save")
     );
+    // Site default time zone: the input shows the stored site
+    // setting (empty = the environment value applies); the
+    // current line names the effective value and its source.
+    let (tz_stored, tz_effective) = {
+        let conn = state.db.lock().unwrap();
+        let stored = db::site_setting(&conn, "timezone").ok().flatten();
+        let effective =
+            crate::tz::effective_site_default(&conn, &state.config.site_timezone);
+        (stored, effective)
+    };
+    let tz_value_label = if tz_effective.spec.is_empty() {
+        tz_effective.label.clone()
+    } else {
+        format!("{} ({})", tz_effective.spec, tz_effective.label)
+    };
+    let tz_current = if tz_stored.is_some() {
+        i18n::tf(
+            lang,
+            "admin.site.timezone.current_setting",
+            &[("value", &tz_value_label)],
+        )
+    } else {
+        i18n::tf(
+            lang,
+            "admin.site.timezone.current_env",
+            &[("value", &tz_value_label)],
+        )
+    };
+    let tz_form = format!(
+        "<form method=\"post\" action=\"/admin/site/timezone\">{}\
+         <fieldset><legend>{}</legend>\
+         <p>{}</p>\
+         <p><label>{} <input name=\"timezone\" value=\"{}\" size=\"20\" placeholder=\"Asia/Tokyo\"></label></p>\
+         <p>{}</p></fieldset>\
+         <p><button type=\"submit\" class=\"btn-primary\">{}</button></p></form>",
+        web::csrf_field(csrf),
+        i18n::t(lang, "admin.site.timezone.legend"),
+        tz_current,
+        i18n::t(lang, "admin.site.timezone.label"),
+        web::esc(tz_stored.as_deref().unwrap_or("")),
+        i18n::t(lang, "admin.site.timezone.note"),
+        i18n::t(lang, "common.save")
+    );
     let body = format!(
         "{}<h1>{}</h1>{}{}\
          <form method=\"post\" action=\"/admin/site\">{}\
          <fieldset><legend>{}</legend>\
          <p><label><input type=\"checkbox\" name=\"registration_open\" value=\"1\"{}> {}</label></p>\
          <p>{}</p></fieldset>\
-         <p><button type=\"submit\" class=\"btn-primary\">{}</button></p></form>{}{}",
+         <p><button type=\"submit\" class=\"btn-primary\">{}</button></p></form>{}{}{}",
         crumbs,
         i18n::t(lang, "admin.site.title"),
         env_note,
@@ -144,6 +190,7 @@ fn render_page(state: &AppState, user: &db::User, csrf: &str, error: Option<&str
         i18n::t(lang, "admin.site.registration.label"),
         i18n::t(lang, "admin.site.registration.note"),
         i18n::t(lang, "common.save"),
+        tz_form,
         pwc_form,
         smtp_form
     );
@@ -212,6 +259,45 @@ pub async fn admin_password_change_submit(state: AppState, req: Request) -> Resp
             &conn,
             "force_password_change",
             Some(if on { "1" } else { "0" }),
+        );
+    }
+    web::redirect("/admin/site")
+}
+
+/// Save the site default time zone (site setting `timezone`).
+/// The value must parse as a zone name or a fixed offset;
+/// anything else is rejected with an error and nothing is
+/// stored. An empty value removes the setting, so the
+/// `OKUNINUSHI_TIMEZONE` environment value applies again.
+/// A user's own setting still wins over this default.
+pub async fn site_timezone_submit(state: AppState, req: Request) -> Response {
+    let user = match web::require_user(&state, &req.headers) {
+        Ok(u) => u,
+        Err(r) => return r,
+    };
+    if !user.is_admin {
+        return web::forbidden();
+    }
+    let form = req.form();
+    if !futsunushi::csrf_valid(&req.headers, &web::field(&form, "csrf_token")) {
+        return web::forbidden();
+    }
+    let spec = web::field(&form, "timezone").trim().to_string();
+    if !spec.is_empty() && crate::tz::parse(&spec).is_none() {
+        let csrf = futsunushi::csrf_token(&req.headers);
+        let msg = i18n::t(&user.locale, "admin.site.timezone.error.invalid");
+        return render_page(&state, &user, &csrf, Some(&msg));
+    }
+    {
+        let conn = state.db.lock().unwrap();
+        let _ = db::set_site_setting(
+            &conn,
+            "timezone",
+            if spec.is_empty() {
+                None
+            } else {
+                Some(spec.as_str())
+            },
         );
     }
     web::redirect("/admin/site")

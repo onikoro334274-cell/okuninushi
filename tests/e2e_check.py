@@ -449,6 +449,20 @@ def main() -> int:
         check("search results label the kind with a badge",
               status == 200 and 'class="badge"' in body
               and "result-snippet" in body and "🎫" not in body)
+        # Redmine-style jump: an issue number in the search box
+        # goes straight to that issue.
+        status, headers, _ = dev.get("/demo/search?q=%231")
+        check("searching #1 jumps straight to issue 1",
+              status == 303 and headers.get("location") == "/demo/issues/1",
+              f"status={status} location={headers.get('location')}")
+        status, headers, _ = dev.get("/demo/search?q=1")
+        check("searching a bare number also jumps to the issue",
+              status == 303 and headers.get("location") == "/demo/issues/1",
+              f"status={status} location={headers.get('location')}")
+        status, _, body = dev.get("/demo/search?q=987654")
+        check("a number with no matching issue falls back to search",
+              status == 200 and 'name="q"' in body,
+              f"status={status}")
         status, _, body = dev.get("/demo/gantt")
         check("gantt filter bar uses the shared filters style",
               status == 200 and 'class="filters"' in body)
@@ -827,6 +841,8 @@ def main() -> int:
               status == 200 and 'class="pnav"' in body
               and '/demo" class="active" aria-current="page"' in body,
               f"status={status}")
+        check("project sidebar links the project pipeline list",
+              'href="/demo/pipelines"' in body)
         check("project top sidebar carries the open-issue counter",
               '/demo/issues">チケット <span class="kb-count">' in body)
         check("project top no longer has the link row or admin forms",
@@ -855,6 +871,24 @@ def main() -> int:
               and 'action="/demo/plugins"' in body
               and 'href="/demo/workflow"' in body
               and '/demo/settings" class="active" aria-current="page"' in body,
+              f"status={status}")
+        check("member addition offers non-member users as candidates",
+              '<select name="login" required>' in body
+              and '<option value="kboutsider">' in body
+              and '<option value="kbviewer">' not in body
+              and '<option value="dev">' not in body,
+              f"status={status}")
+        check("settings page uses the section-nav + cards layout",
+              'class="settings-layout"' in body
+              and 'class="settings-nav"' in body
+              and 'href="#sec-general"' in body
+              and 'href="#sec-repos"' in body
+              and 'href="#sec-members"' in body
+              and 'href="#sec-templates"' in body
+              and 'href="#sec-ci"' in body
+              and 'href="#sec-integrations"' in body
+              and 'class="settings-card" id="sec-repos"' in body
+              and 'class="settings-card" id="sec-ci"' in body,
               f"status={status}")
         status, _, _ = dev.get("/demo/settings")
         check("settings page is admin-only", status == 403, f"status={status}")
@@ -1693,6 +1727,40 @@ def main() -> int:
         status, _, _ = dev.post(f"/settings/replies/{reply_id}/delete",
                                 dev.form())
         check("saved reply deletion", status == 303, f"status={status}")
+
+        # --- GFM tables in the README (Markdown table support) --------
+        # Other sections pushed to this repository after the local
+        # clone's last fetch (and left it on another branch); put
+        # the clone back on the current remote main first so the
+        # push is a fast-forward.
+        git(["fetch", "origin"], cwd=clone)
+        git(["checkout", "-B", "main", "origin/main"], cwd=clone)
+        with open(os.path.join(clone, "README.md"), "w") as fh:
+            fh.write("# app\n\n"
+                     "| 機能 | 操作 | 出力先 |\n"
+                     "| --- | :---: | ---: |\n"
+                     "| 音声 | F1 | waveOut |\n"
+                     "| 録画 | `F3` | GIF |\n\n"
+                     "a | b は表ではありません\n")
+        git(["add", "."], cwd=clone)
+        git(["commit", "-m", "readme with a GFM table"], cwd=clone)
+        proc = git(["push", "origin", "main"], cwd=clone, check_rc=False)
+        check("push README with a GFM table", proc.returncode == 0,
+              proc.stderr.strip()[:200])
+        status, _, body = admin.get("/demo/app")
+        check("repo home renders the GFM table as a table",
+              status == 200 and 'class="md-table"' in body
+              and "<th>機能</th>" in body
+              and '<th class="ta-center">操作</th>' in body
+              and '<th class="ta-right">出力先</th>' in body
+              and '<td class="ta-right">waveOut</td>' in body
+              and "<code>F3</code>" in body
+              and "| ---" not in body,
+              f"status={status}")
+        check("non-table pipe text stays a paragraph",
+              status == 200 and "a | b は表ではありません" in body
+              and body.count('class="md-table"') == 1,
+              f"status={status}")
 
         # --- repository deletion -------------------------------------------------
         status, _, _ = admin.post("/demo/repos", admin.form(name="temp"))

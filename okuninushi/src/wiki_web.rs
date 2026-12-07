@@ -1480,6 +1480,33 @@ pub async fn search_page(state: AppState, req: Request) -> Response {
     };
     let lang = &ctx.user.locale;
     let q = req.query_get("q").unwrap_or("").to_string();
+    // Redmine-style jump: a query that is only digits, or `#`
+    // followed by digits, names an issue by number — when such
+    // an issue exists in this project, go straight to it instead
+    // of showing search results. Anything else (including a
+    // number with no matching issue) falls through to the
+    // full-text search below, unchanged.
+    {
+        let trimmed = q.trim();
+        let digits = trimmed.strip_prefix('#').unwrap_or(trimmed);
+        if !digits.is_empty() && digits.chars().all(|c| c.is_ascii_digit()) {
+            if let Ok(n) = digits.parse::<i64>() {
+                let exists = {
+                    let conn = state.db.lock().unwrap();
+                    db::issue_by_number(&conn, ctx.project.id, n)
+                        .ok()
+                        .flatten()
+                        .is_some()
+                };
+                if exists {
+                    return web::redirect(&format!(
+                        "/{}/issues/{}",
+                        ctx.project.key, n
+                    ));
+                }
+            }
+        }
+    }
     let mut results = String::new();
     if !q.trim().is_empty() {
         let hits = {

@@ -14,6 +14,10 @@ Checks:
   * a sandbox install completes (units, env, layout modes, tokens in
     mode-600 files only, SSH git files, ufw record),
   * a second install run produces no differences (idempotency),
+  * the env file seeds OKUNINUSHI_TIMEZONE from the machine's
+    zone (timedatectl stub), a re-install keeps an existing
+    value instead of re-detecting, and an unusable machine
+    zone is omitted entirely,
   * update swaps binaries and keeps the .prev copies,
   * uninstall --dry-run changes nothing; uninstall removes what was
     installed and keeps the data,
@@ -113,6 +117,11 @@ exit 0
     "systemd-analyze": "#!/usr/bin/env bash\nexit 0\n",
     "systemd-run": "#!/usr/bin/env bash\nexit 0\n",
     "tailscale": "#!/usr/bin/env bash\nprintf '{\"Self\":{\"RunSSH\":true}}'\nexit 0\n",
+    "timedatectl": r"""#!/usr/bin/env bash
+echo "timedatectl $*" >> "${STUB_STATE:?}/calls.log"
+if [ "${1:-}" = "show" ]; then printf '%s\n' "${STUB_TIMEZONE:-Asia/Tokyo}"; fi
+exit 0
+""",
     "ip": "#!/usr/bin/env bash\nexit 0\n",
     "runuser": r"""#!/usr/bin/env bash
 # Simulate "can USER read FILE" from permission bits: the file's
@@ -319,6 +328,8 @@ def main() -> int:
         env_text = read(env_file)
         check("env mode 600", mode(env_file) == 0o600)
         check("env closes registration", "OKUNINUSHI_ALLOW_REGISTRATION=0" in env_text)
+        check("env seeds the machine time zone (timedatectl stub)",
+              "OKUNINUSHI_TIMEZONE=Asia/Tokyo" in env_text)
         check("env admin bootstrap stripped", "ADMIN_PASSWORD" not in env_text)
         pw_file = os.path.join(root, "initial-admin-password.txt")
         check("admin password file exists, mode 600", os.path.isfile(pw_file) and mode(pw_file) == 0o600)
@@ -370,6 +381,19 @@ def main() -> int:
               f"diff: {sorted(set(snap1.items()) ^ set(snap2.items()))[:5]}")
         check("second install reports unchanged", "unchanged" in r.stdout)
 
+        print("== env time zone is carried over, not re-detected ==")
+        env_path = os.path.join(root, "okuninushi.env")
+        edited = read(env_path).replace(
+            "OKUNINUSHI_TIMEZONE=Asia/Tokyo", "OKUNINUSHI_TIMEZONE=Europe/Paris")
+        assert edited != read(env_path)
+        write_file(env_path, edited, 0o600)
+        r = sb.run(["install"] + install_args)
+        check("third install exits 0", r.returncode == 0, (r.stdout + r.stderr)[-400:])
+        env_text = read(env_path)
+        check("existing OKUNINUSHI_TIMEZONE wins over re-detection",
+              "OKUNINUSHI_TIMEZONE=Europe/Paris" in env_text
+              and "OKUNINUSHI_TIMEZONE=Asia/Tokyo" not in env_text)
+
         print("== update ==")
         r = sb.run(["update"] + sb.common_args(src2))
         out = r.stdout + r.stderr
@@ -410,6 +434,19 @@ def main() -> int:
         check("sshd drop-in removed again", not os.path.exists(os.path.join(sb2.ssh_dir, "okuninushi.conf")))
         check("sudoers removed again", not os.path.exists(os.path.join(sb2.sudoers_dir, "okuninushi-git")))
         check("entry script removed again", not os.path.exists(os.path.join(sb2.usr_bin, "okuninushi-ssh-shell")))
+
+        print("== unusable machine time zone is not written ==")
+        sb3 = Sandbox(os.path.join(tmp, "sb3"))
+        src3 = make_source(sb3.base, "v1")
+        args3 = sb3.common_args(src3) + [
+            "--runner-projects", "demo", "--ai-project", "demo",
+        ]
+        r = sb3.run(["install"] + args3, {"STUB_TIMEZONE": "Bad Zone!"})
+        check("install exits 0 with an unusable time zone",
+              r.returncode == 0, (r.stdout + r.stderr)[-400:])
+        env3 = read(os.path.join(sb3.root, "okuninushi.env"))
+        check("no OKUNINUSHI_TIMEZONE line for an unusable value",
+              "OKUNINUSHI_TIMEZONE=" not in env3)
 
         print("== real create-runner CLI ==")
         real_bin = os.path.join(REPO, "target", "release", "okuninushi")

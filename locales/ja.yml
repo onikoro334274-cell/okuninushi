@@ -105,6 +105,7 @@ project.issue_counts: 全{total}件・未完了{open}件
 project.issues: チケット
 project.login_id: ログインID
 project.member_add: メンバー追加
+project.member_none: 追加できるユーザーはいません（登録済みユーザーは全員メンバーです）
 project.members: メンバー
 project.repo_create: リポジトリ作成
 project.repo_name: リポジトリ名
@@ -123,6 +124,17 @@ project_new.title: 新規プロジェクト
 
 # ---- リポジトリ ----
 blob.binary: （バイナリファイルのため表示できません）
+blob.raw: Raw
+blob.download: ダウンロード
+blob.copy: 内容をコピー
+blob.blame: Blame
+blob.back_to_file: ファイルに戻る
+time.ago.now: たった今
+time.ago.minutes: "{count} 分前"
+time.ago.hours: "{count} 時間前"
+time.ago.days: "{count} 日前"
+time.ago.months: "{count} か月前"
+time.ago.years: "{count} 年前"
 blob.meta: "{lines} 行 · {bytes} バイト"
 blob.comment.add: この行にコメント
 blob.comment.submit: コメントする
@@ -167,6 +179,13 @@ tokens.error.name_required: 名前を入力してください。
 
 # ---- 設定 ----
 settings.language: 言語
+settings.nav_label: 設定セクション
+settings.nav.general: 一般
+settings.nav.repos: リポジトリ
+settings.nav.members: メンバー
+settings.nav.templates: テンプレート
+settings.nav.ci: CI/CD
+settings.nav.integrations: 連携
 settings.language.ja: 日本語
 settings.save: 保存
 settings.title: 設定
@@ -223,6 +242,9 @@ issue.meta.spent_hours: 実績工数
 issue.meta.updated: 更新
 issue.no_description: （説明なし）
 issue.no_history: まだ履歴はありません。
+issue.note.delete: ノートを削除
+issue.note.deleted_record: "ノート削除: {author} のノートを {deleter} が削除しました（{at}）"
+issue.note.edit: ノートを編集
 issue.parent_label: 親チケット
 issue.spent_with_est: {spent} 時間（予定 {est} 時間との差分 {diff} 時間）
 issue.time.none: 作業記録はまだありません。
@@ -232,6 +254,8 @@ issue_new.title: 新規チケット
 # ---- チケットのエラー ----
 issue.error.assignee_invalid: 担当者が不正です。
 issue.error.assignee_not_member: 担当者はプロジェクトのメンバーから選んでください。
+issue.error.comment_duplicate: 同じ内容のノートが直前に投稿されています（二重送信の防止）。少し待ってから投稿してください。
+issue.error.note_deleted: ノートはすでに削除されています。
 issue.error.comment_required: コメントを入力してください。
 issue.error.create_failed: チケットの作成に失敗しました。
 issue.error.date_format: "日付の形式が正しくありません: {value}"
@@ -308,6 +332,8 @@ time.submit: 工数を登録
 time.total: 合計
 time_edit.page_title: 工数の編集
 time_edit.title: 工数の編集（#{number}）
+note_edit.page_title: ノートの編集
+note_edit.title: ノートの編集（#{number}）
 
 # ---- Wiki ----
 wiki.attachments: 添付ファイル
@@ -561,6 +587,46 @@ repo.delete.title: リポジトリの削除
 repo.delete.warning: "リポジトリ「{name}」を削除します。ディスク上の bare リポジトリ、プルリクエストとそのコメント、コミット連携がすべて消え、元に戻せません。"
 repo.delete.confirm_label: "確認のためリポジトリ名「{name}」を入力してください"
 repo.delete.submit: 削除する
+repo.rescan.title: 履歴の再走査
+repo.rescan.note: "リポジトリの全履歴（すべての ref の先端からたどれるコミット）を走査し、コミットメッセージの Refs / Closes 参照からチケットへの結び付けを作り直します。既定では結び付けだけを作り、完了への遷移と @時間 の工数記録は行いません（件数だけ数えます）。工数は新規に作られた結び付けのときだけ記録されるため、再走査で二重に記録されることはありません。"
+repo.rescan.apply_effects: 完了への遷移と @時間 の工数記録も適用する
+repo.rescan.submit: 再走査する
+repo.rescan.result.scanned: "走査したコミット: {count} 件"
+repo.rescan.result.links: "追加した結び付け: {count} 件"
+repo.rescan.result.transitions_applied: "適用した完了遷移: {count} 件"
+repo.rescan.result.transitions_skipped: "見送った完了遷移: {count} 件"
+repo.rescan.result.time_recorded: "記録した工数: {count} 件"
+repo.rescan.result.time_skipped: "見送った工数: {count} 件"
+repo.rescan.back: リポジトリ管理に戻る
+repo.moved_title: リポジトリは移動しました
+repo.moved_body: このリポジトリは別のプロジェクトへ移動しました。新しい場所はこちらです。
+repo.fork: フォーク
+repo.fork.title: リポジトリをフォーク
+repo.fork.note: フォークはこのリポジトリの複製を選んだプロジェクトに作ります。フォーク先では通常のリポジトリとして使えます（push・プルリクエスト・CI の対象になります）。フォークしたあとは互いに独立し、変更はプルリクエストでやり取りします。
+repo.fork.dest_project: フォーク先プロジェクト
+repo.fork.name: リポジトリ名
+repo.fork.submit: フォークする
+repo.fork.none: フォーク先にできるプロジェクト（書き込み権限のあるプロジェクト）がありません。
+repo.fork.error.name_taken: そのプロジェクトには同名のリポジトリが既にあります。
+repo.forked_from: フォーク元
+repo.forks: フォーク一覧
+repo.forks.count: "フォーク {count} 件"
+repo.forks.empty: まだフォークはありません。
+repo.sync: upstream と同期
+repo.sync.title: upstream と同期
+repo.sync.note: フォーク元の既定ブランチの最新を取り込みます。フォーク側が後れを取っているだけなら早送りし、先行している場合はマージコミットを作ります。競合した場合は何も変更しません。
+repo.sync.submit: 同期する
+repo.sync.done_ff: 早送りで同期しました。
+repo.sync.done_merged: マージコミットを作って同期しました。
+repo.sync.done_uptodate: 既に最新でした。変更はありません。
+repo.sync.conflict: 競合のため同期できませんでした。フォーク側でマージして解決してください。
+repo.sync.not_fork: このリポジトリはフォークではありません。
+pulls.new.head_repo: 比較元リポジトリ
+pulls.new.head_repo_apply: 切り替える
+pulls.error.head_repo_invalid: その比較元リポジトリは選べません（フォーク関係にあるプロジェクトで、書き込み権限のあるリポジトリだけが選べます）。
+pulls.new.head_repo_same: このリポジトリ（同じリポジトリ内）
+pulls.head_from: "フォーク {project}/{repo} のブランチから"
+pulls.cross_badge: フォークからのプルリクエスト
 pulls.reviewers: レビュアー
 pulls.reviewers.none: 指定なし
 pulls.reviewers.add_label: レビュアーを追加
@@ -829,6 +895,10 @@ ci.col.created: 作成
 ci.col.duration: 所要時間
 ci.col.job: ジョブ
 ci.col.exit_code: 終了コード
+ci.col.repo: リポジトリ
+ci.col.runner: ランナー
+ci.col.started: 開始
+ci.col.finished: 終了
 ci.empty: パイプラインはまだありません
 ci.empty_note: リポジトリ直下に .okuninushi-ci.yml を置いて push すると、ここに実行結果が並びます。
 ci.manual.title: 手動実行
@@ -878,6 +948,11 @@ ci.runners.col.projects: 対象プロジェクト
 ci.runners.projects.all: 全プロジェクト
 ci.runners.projects.save: 対象を保存
 ci.runners.projects.note: 対象プロジェクトを限定すると、そのランナーは選んだプロジェクトのジョブだけを受け取ります。何も選ばなければ全プロジェクトが対象です。
+ci.runners.projects.filter: プロジェクトを絞り込み
+ci.runners.projects.select_all: すべて選択
+ci.runners.projects.select_none: すべて解除
+ci.runners.projects.selected: "{selected} / {total} 件選択中"
+ci.runners.recent_jobs: 直近のジョブ
 ci.runners.pending_jobs: "待ちジョブ（全プロジェクト）: {count} 件"
 ci.artifacts.title: 成果物（アーティファクト）
 ci.artifacts.col.name: ファイル
@@ -911,6 +986,12 @@ admin.site.smtp.password_set: 設定済み（空欄のままなら変更しま�
 admin.site.smtp.password_unset: 未設定
 admin.site.smtp.note: ホストが空の間はメール送信自体が無効です。送信は、個人設定でアドレスを登録し有効化したユーザーにだけ行われます。
 admin.site.smtp.error.port: ポートは1〜65535の数値で入力してください。
+admin.site.timezone.legend: 表示タイムゾーン（サイト既定）
+admin.site.timezone.label: タイムゾーン
+admin.site.timezone.current_setting: "現在の実効値: {value}（サイト設定）"
+admin.site.timezone.current_env: "現在の実効値: {value}（環境変数 OKUNINUSHI_TIMEZONE から）"
+admin.site.timezone.note: ユーザー自身の設定がない場合の既定です（ユーザー設定が優先されます）。Asia/Tokyo のような地域名か +09:00 のような固定オフセットで指定できます。空欄で保存するとサイト設定を消し、環境変数の値に戻ります。
+admin.site.timezone.error.invalid: タイムゾーンの指定が正しくありません。Asia/Tokyo のような地域名か、+09:00 のようなオフセットで指定してください。
 admin.maintenance.title: リポジトリ保守
 admin.maintenance.note: 各リポジトリへ commit-graph の書き込みと軽量な gc（--auto）を実行します。push のあと一定間隔（既定24時間）でも自動で相乗り実行され、実行結果は下の監査ログに残ります。
 admin.maintenance.run: 今すぐ実行

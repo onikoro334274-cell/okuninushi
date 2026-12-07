@@ -816,7 +816,7 @@ fn issue_detail_json(conn: &db::Connection, project: &db::Project, issue: &Issue
     let links = db::issue_commit_links(&conn, issue.id).unwrap_or_default();
     let citems: Vec<String> = links
         .iter()
-        .map(|(repo, hash)| {
+        .map(|(_project_key, repo, hash)| {
             format!(
                 "{{\"repository\":{},\"commit\":{}}}",
                 jstr(repo),
@@ -1399,6 +1399,163 @@ pub async fn patch_time_entry(state: AppState, req: Request) -> Response {
 // on an issue, and resolve a project's repositories (name -> id) so it
 // can call the pulls API below.
 
+fn journal_json(conn: &db::Connection, j: &db::Journal, deleted: bool) -> String {
+    let login = db::user_by_id(conn, j.user_id)
+        .ok()
+        .flatten()
+        .map(|u| u.login)
+        .unwrap_or_default();
+    // The comment is rendered from the journal row as passed in:
+    // callers reload the row after a mutation, so an edit shows the
+    // new body and a tombstone (comment cleared to NULL) shows null.
+    // `deleted` only carries the tombstone flag.
+    let comment = jopt_str(&j.comment);
+    format!(
+        "{{\"id\":{},\"issue_id\":{},\"user\":{},\"user_id\":{},\"comment\":{},\"details\":{},\
+         \"created_at\":{}{},\"deleted\":{}}}",
+        j.id,
+        j.issue_id,
+        jstr(&login),
+        j.user_id,
+        comment,
+        jstr(&j.details),
+        j.created_at,
+        crate::web::iso_field("created_at", j.created_at),
+        deleted
+    )
+}
+
+/// Load an issue comment (route params `id` = issue id and
+/// `comment_id` = journal id) together with its issue and project,
+/// following the same existence-hiding rule as the other loaders:
+/// an unknown id, a missing issue or project, a journal that does
+/// not belong to the issue, and a caller who is not a project member
+/// all answer with the same 404. Only the comment author or a
+/// project admin may manage a comment; `member_role` returns
+/// "admin" for site administrators, so they pass automatically.
+/// `action` is the verb used in the 403 message ("delete" or
+/// "edit"), so each endpoint words its own refusal.
+fn load_issue_comment_for_user(
+    state: &AppState,
+    req: &Request,
+    action: &str,
+) -> Result<(User, db::Project, Issue, db::Journal), Response> {
+    let user = api_user(state, req)?;
+    let id: i64 = match req.param("id").unwrap_or("").parse() {
+        Ok(v) => v,
+        Err(_) => return Err(not_found_or_not_member("comment")),
+    };
+    let comment_id: i64 = match req.param("comment_id").unwrap_or("").parse() {
+        Ok(v) => v,
+        Err(_) => return Err(not_found_or_not_member("comment")),
+    };
+    let conn = state.db.lock().map_err(|_| api_err(500, "db error"))?;
+    let issue = db::issue_by_id(&conn, id)
+        .map_err(|_| api_err(500, "db error"))?
+        .ok_or_else(|| not_found_or_not_member("comment"))?;
+    let project = db::project_by_id(&conn, issue.project_id)
+        .map_err(|_| api_err(500, "db error"))?
+        .ok_or_else(|| not_found_or_not_member("comment"))?;
+    let journal = db::journal_by_id(&conn, comment_id)
+        .map_err(|_| api_err(500, "db error"))?
+        .ok_or_else(|| not_found_or_not_member("comment"))?;
+    if journal.issue_id != issue.id {
+        return Err(not_found_or_not_member("comment"));
+    }
+    let role = match db::member_role(&conn, project.id, &user)
+        .map_err(|_| api_err(500, "db error"))?
+    {
+        Some(r) => r,
+        None => {
+            log_not_member(&user, &project);
+            return Err(not_found_or_not_member("comment"));
+        }
+    };
+    if journal.user_id != user.id && role != "admin" {
+        return Err(api_err(
+            403,
+            &format!(
+                "only the comment author or a project admin can {action} comments"
+            ),
+        ));
+    }
+    Ok((user, project, issue, journal))
+}
+
+/// The details line recorded when a note is tombstoned, rendered in
+/// the acting user's locale: who deleted the note, whose note it
+/// was, and when (ISO 8601 UTC, the API's timestamp style).
+fn note_deleted_record(conn: &db::Connection, actor: &User, journal: &db::Journal) -> String {
+    let author = db::user_by_id(conn, journal.user_id)
+        .ok()
+        .flatten()
+        .map(|u| u.login)
+        .unwrap_or_default();
+    crate::i18n::tf(
+        &actor.locale,
+        "issue.note.deleted_record",
+        &[
+            ("deleter", &actor.login),
+            ("author", &author),
+            ("at", &crate::web::fmt_iso(db::now_unix())),
+        ],
+    )
+}
+
+pub async fn delete_issue_comment(state: AppState, req: Request) -> Response {
+    let (user, _project, _issue, journal) =
+        match load_issue_comment_for_user(&state, &req, "delete") {
+            Ok(v) => v,
+            Err(r) => return r,
+        };
+    let conn = state.db.lock().unwrap();
+    let record = note_deleted_record(&conn, &user, &journal);
+    match db::delete_journal_note(&conn, &journal, &record) {
+        // Already a tombstone: there is no note left to delete.
+        Ok(false) => api_err(400, "comment already deleted"),
+        Ok(true) => match db::journal_by_id(&conn, journal.id) {
+            Ok(Some(fresh)) => api_json(200, journal_json(&conn, &fresh, true)),
+            _ => api_err(500, "db error"),
+        },
+        Err(_) => api_err(500, "db error"),
+    }
+}
+
+pub async fn update_issue_comment(state: AppState, req: Request) -> Response {
+    let (_user, _project, _issue, journal) =
+        match load_issue_comment_for_user(&state, &req, "edit") {
+            Ok(v) => v,
+            Err(r) => return r,
+        };
+    let body = String::from_utf8_lossy(req.body()).to_string();
+    let map = match parse_object(&body) {
+        Some(m) => m,
+        None => return api_err(400, "invalid JSON body"),
+    };
+    let text = get_str(&map, "body").or_else(|| get_str(&map, "comment"));
+    let text = match text {
+        Some(t) if !t.trim().is_empty() => t.trim().to_string(),
+        _ => return api_err(400, "body is required"),
+    };
+    // A tombstone has no note left to edit.
+    let has_note = journal
+        .comment
+        .as_deref()
+        .map(|c| !c.trim().is_empty())
+        .unwrap_or(false);
+    if !has_note {
+        return api_err(400, "comment already deleted");
+    }
+    let conn = state.db.lock().unwrap();
+    if db::update_journal_note(&conn, journal.id, &text).is_err() {
+        return api_err(500, "db error");
+    }
+    match db::journal_by_id(&conn, journal.id) {
+        Ok(Some(fresh)) => api_json(200, journal_json(&conn, &fresh, false)),
+        _ => api_err(500, "db error"),
+    }
+}
+
 pub async fn create_issue_comment(state: AppState, req: Request) -> Response {
     let (user, _project, issue) = match load_issue_for_user(&state, &req, true) {
         Ok(v) => v,
@@ -1424,19 +1581,25 @@ pub async fn create_issue_comment(state: AppState, req: Request) -> Response {
     let conn = state.db.lock().unwrap();
     // The /spend quick action's default work date is "today" for
     // the calling account: its own time zone
-    // setting when it has one, else the site default. The API's
+    // setting when it has one, else the effective site default
+    // (site setting, then the environment value). The API's
     // timestamp fields themselves stay UTC (see *_at_iso).
     let today = {
         let tz = db::user_timezone(&conn, user.id)
             .ok()
             .flatten()
             .and_then(|spec| crate::tz::parse(&spec))
-            .unwrap_or_else(|| state.config.site_timezone.clone());
+            .unwrap_or_else(|| {
+                crate::tz::effective_site_default(&conn, &state.config.site_timezone)
+            });
         tz.date_string(db::now_unix())
     };
     let outcome = crate::issues_web::apply_comment_with_quick_actions(
         &conn, &issue, user.id, &text, &today,
     );
+    if outcome.duplicate {
+        return api_err(409, "duplicate comment");
+    }
     if outcome.journal_id == 0 {
         return api_err(400, "body is required");
     }
@@ -1552,12 +1715,32 @@ fn pr_json(conn: &db::Connection, pr: &PullRequest, project_key: &str) -> String
         .filter_map(|uid| login_of(Some(*uid)))
         .map(|l| jstr(&l))
         .collect();
+    // Cross-repository PRs name their head repository; same-repo
+    // PRs report nulls (additive fields, existing clients are
+    // unaffected).
+    let head_json = match db::pr_head_repo(conn, pr.id) {
+        Ok(Some(h)) => {
+            let key = db::project_by_id(conn, h.project_id)
+                .ok()
+                .flatten()
+                .map(|p| p.key)
+                .unwrap_or_default();
+            format!(
+                ",\"head_repository_id\":{},\"head_project_key\":{},\"head_repository\":{}",
+                h.id,
+                jstr(&key),
+                jstr(&h.name)
+            )
+        }
+        _ => ",\"head_repository_id\":null,\"head_project_key\":null,\"head_repository\":null"
+            .to_string(),
+    };
     format!(
         "{{\"id\":{},\"number\":{},\"repository_id\":{},\"project_key\":{},\
          \"source_branch\":{},\"target_branch\":{},\"title\":{},\"body\":{},\
          \"status\":{},\"draft\":{},\"author_id\":{},\"author\":{},\"merged_by\":{},\
          \"merged_at\":{},\"merge_method\":{},\"comment_count\":{},\
-         \"issue_numbers\":[{}],\"reviewers\":[{}],\"created_at\":{},\"updated_at\":{}{}{}{}}}",
+         \"issue_numbers\":[{}],\"reviewers\":[{}],\"created_at\":{},\"updated_at\":{}{}{}{}{}}}",
         pr.id,
         pr.number,
         pr.repository_id,
@@ -1580,7 +1763,8 @@ fn pr_json(conn: &db::Connection, pr: &PullRequest, project_key: &str) -> String
         pr.updated_at,
         crate::web::iso_field("created_at", pr.created_at),
         crate::web::iso_field("updated_at", pr.updated_at),
-        crate::web::iso_field("merged_at", pr.merged_at.unwrap_or(0))
+        crate::web::iso_field("merged_at", pr.merged_at.unwrap_or(0)),
+        head_json
     )
 }
 
@@ -1715,19 +1899,83 @@ pub async fn create_pull(state: AppState, req: Request) -> Response {
         _ => return api_err(400, "title is required"),
     };
     let body_text = get_str(&map, "body").unwrap_or_default();
-    if source == target {
+    // Optional cross-repository head: the source branch lives in
+    // a fork (same fork network; the caller must be able to write
+    // to the head repository's project, on top of the writer role
+    // here that load_repo_for_api already enforced).
+    let head_req = get_i64(&map, "head_repo_id").unwrap_or(0);
+    let cross = head_req != 0 && head_req != repo.id;
+    if !cross && source == target {
         return api_err(400, "source_branch and target_branch must differ");
     }
     let disk = state.config.repos_dir.join(&repo.disk_path);
+    let head_repo = if cross {
+        let conn = state.db.lock().unwrap();
+        let head = db::repo_by_id(&conn, head_req).ok().flatten();
+        let head = match head {
+            Some(h) => h,
+            None => return api_err(400, "head repository not found"),
+        };
+        match db::same_fork_network(&conn, repo.id, head.id) {
+            Ok(true) => {}
+            _ => {
+                return api_err(
+                    400,
+                    "head repository is not in the same fork network",
+                )
+            }
+        }
+        let role = db::member_role(&conn, head.project_id, &user)
+            .ok()
+            .flatten()
+            .unwrap_or_default();
+        if role != "admin" && role != "developer" {
+            return api_err(403, "write access to the head repository is required");
+        }
+        Some(head)
+    } else {
+        None
+    };
     let branches = git_ops::list_branches(&disk);
-    if !branches.contains(&source) || !branches.contains(&target) {
+    if !branches.contains(&target) {
         return api_err(400, "branch not found");
     }
+    let source_tip = match &head_repo {
+        Some(head) => {
+            let head_disk = state.config.repos_dir.join(&head.disk_path);
+            if !git_ops::list_branches(&head_disk).contains(&source) {
+                return api_err(400, "branch not found");
+            }
+            let tmp_ref = format!(
+                "refs/pull-heads/tmp-{}-{}",
+                user.id,
+                std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .map(|d| d.as_nanos())
+                    .unwrap_or(0)
+            );
+            let tip = if git_ops::fetch_ref(
+                &disk,
+                &head_disk,
+                &format!("refs/heads/{source}"),
+                &tmp_ref,
+            ) {
+                git_ops::ref_tip(&disk, &tmp_ref)
+            } else {
+                None
+            };
+            let _ = git_ops::delete_ref(&disk, &tmp_ref);
+            tip
+        }
+        None => {
+            if !branches.contains(&source) {
+                return api_err(400, "branch not found");
+            }
+            git_ops::branch_tip(&disk, &source)
+        }
+    };
     // Same "has changes" check as the web UI.
-    let has_changes = match (
-        git_ops::branch_tip(&disk, &source),
-        git_ops::branch_tip(&disk, &target),
-    ) {
+    let has_changes = match (source_tip, git_ops::branch_tip(&disk, &target)) {
         (Some(s), Some(t)) => {
             git_ops::merge_base(&disk, &t, &s).map(|mb| mb != s).unwrap_or(false)
         }
@@ -1737,7 +1985,13 @@ pub async fn create_pull(state: AppState, req: Request) -> Response {
         return api_err(400, "no changes between branches");
     }
     let conn = state.db.lock().unwrap();
-    if db::open_pr_exists(&conn, repo.id, &source, &target).unwrap_or(false) {
+    let dup = if cross {
+        db::open_cross_pr_exists(&conn, repo.id, head_req, &source, &target)
+            .unwrap_or(false)
+    } else {
+        db::open_pr_exists(&conn, repo.id, &source, &target).unwrap_or(false)
+    };
+    if dup {
         return api_err(409, "an open pull request already exists for this branch pair");
     }
     let pr_id = match db::create_pull_request(
@@ -1752,6 +2006,9 @@ pub async fn create_pull(state: AppState, req: Request) -> Response {
         Ok(id) => id,
         Err(_) => return api_err(500, "db error"),
     };
+    if cross {
+        let _ = db::set_pr_head_repo(&conn, pr_id, head_req);
+    }
     // Optional draft flag. Absent means a normal,
     // immediately reviewable PR — the AI worker's behavior is
     // unchanged.
@@ -1876,9 +2133,13 @@ pub async fn create_pull_comment(state: AppState, req: Request) -> Response {
                         && (kind == "approve" || kind == "request_changes")
                     {
                         let disk = state.config.repos_dir.join(&repo.disk_path);
-                        if let Some(head) =
-                            git_ops::branch_tip(&disk, &pr.source_branch)
-                        {
+                        let head_repo = db::pr_head_repo(&conn, pr.id).ok().flatten();
+                        if let Some(head) = crate::pulls_web::source_tip_for(
+                            &state.config.repos_dir,
+                            &disk,
+                            head_repo.as_ref(),
+                            &pr,
+                        ) {
                             let _ = db::set_review_mark(&conn, pr.id, user.id, &head);
                         }
                     }
@@ -1918,6 +2179,9 @@ pub async fn merge_pull(state: AppState, req: Request) -> Response {
     // same function the web UI and the auto-merge attempt use. AI
     // merging disabled for the project stays a 403 (DESIGN.md 5.7).
     let disk = state.config.repos_dir.join(&repo.disk_path);
+    // Refresh the (possibly cross-repository) head before the
+    // shared mergeability decision reads it.
+    let source_tip = crate::pulls_web::pr_source_tip(&state, &pr, &disk);
     let check = {
         let conn = state.db.lock().unwrap();
         match db::merge_check(&conn, &pr, &project, &user, &disk) {
@@ -1970,7 +2234,11 @@ pub async fn merge_pull(state: AppState, req: Request) -> Response {
             None => return api_err(400, "invalid JSON body"),
         }
     };
-    match perform_merge_for(&disk, &pr, &method, &user) {
+    let merge_result = match &source_tip {
+        Some(tip) => perform_merge_for(&disk, &pr, &method, &user, tip),
+        None => Err(MergeFail::Failed),
+    };
+    match merge_result {
         Ok(new_commit) => {
             let body = {
                 let conn = state.db.lock().unwrap();

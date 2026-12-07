@@ -314,9 +314,14 @@ pub fn log_commits_detailed(
     let p = repo.to_string_lossy();
     let fmt = "--format=%H%x1f%an%x1f%ae%x1f%ad%x1f%B%x1e";
     let n = format!("-n{limit}");
-    let mut args: Vec<&str> = vec![
-        "-C", &p, "log", &n, "--date=format:%Y-%m-%d", fmt,
-    ];
+    // `usize::MAX` means "no limit": git's own `-n` parser is not
+    // asked to swallow a platform-sized number (see
+    // `log_commits_detailed_all`, used by the history rescan).
+    let mut args: Vec<&str> = vec!["-C", &p, "log"];
+    if limit != usize::MAX {
+        args.push(&n);
+    }
+    args.extend(["--date=format:%Y-%m-%d", fmt]);
     args.extend(inclusions.iter().map(|s| s.as_str()));
     if !exclusions.is_empty() {
         args.push("--not");
@@ -355,6 +360,184 @@ pub fn log_commits_detailed(
     }
 }
 
+/// All commits reachable from `inclusions` (no count limit), for
+/// the history rescan (`okuninushi rescan-refs`).
+pub fn log_commits_detailed_all(
+    repo: &Path,
+    inclusions: &[String],
+    exclusions: &[String],
+) -> Vec<CommitDetail> {
+    log_commits_detailed(repo, inclusions, exclusions, usize::MAX)
+}
+
+/// The newest commit touching `path` at `refname` (the commit
+/// bar over a tree listing; an empty path means the ref tip).
+pub fn last_commit_for_path(
+    repo: &Path,
+    refname: &str,
+    path: &str,
+) -> Option<CommitInfo> {
+    let sha = resolve_commit(repo, refname)?;
+    let p = repo.to_string_lossy();
+    let fmt = "--format=%H%x1f%an%x1f%at%x1f%s";
+    let mut args: Vec<&str> = vec!["-C", &p, "log", "-1", fmt, &sha];
+    if !path.is_empty() {
+        args.push("--");
+        args.push(path);
+    }
+    let out = run_git_ok(&args).ok()?;
+    let text = String::from_utf8_lossy(&out);
+    let line = text.lines().next()?;
+    let parts: Vec<&str> = line.split('\u{1f}').collect();
+    if parts.len() != 4 {
+        return None;
+    }
+    Some(CommitInfo {
+        sha: parts[0].to_string(),
+        author: parts[1].to_string(),
+        timestamp: parts[2].parse().unwrap_or(0),
+        subject: parts[3].to_string(),
+    })
+}
+
+/// The newest commit touching each named entry of one directory,
+/// from ONE `git log --name-only` walk over the directory
+/// (newest first, capped at 300 commits): the first commit that
+/// mentions a path under an entry is that entry's last commit,
+/// and the walk's output is discarded as soon as every entry is
+/// resolved. Entries never touched within the cap are absent
+/// from the map (callers render an empty cell), so a huge or
+/// deep history cannot make a directory listing expensive.
+pub fn last_commits_for_entries(
+    repo: &Path,
+    refname: &str,
+    dir_path: &str,
+    entry_names: &[String],
+) -> std::collections::HashMap<String, CommitInfo> {
+    let mut out_map = std::collections::HashMap::new();
+    if entry_names.is_empty() {
+        return out_map;
+    }
+    let Some(sha) = resolve_commit(repo, refname) else {
+        return out_map;
+    };
+    let p = repo.to_string_lossy();
+    let fmt = "--format=%H%x1f%an%x1f%at%x1f%s%x1e";
+    let mut args: Vec<&str> = vec![
+        "-C", &p, "-c", "core.quotepath=false", "log", "-n300", fmt,
+        "--name-only", &sha,
+    ];
+    if !dir_path.is_empty() {
+        args.push("--");
+        args.push(dir_path);
+    }
+    let Ok(out) = run_git_ok(&args) else {
+        return out_map;
+    };
+    let text = String::from_utf8_lossy(&out);
+    let prefix = if dir_path.is_empty() {
+        String::new()
+    } else {
+        format!("{dir_path}/")
+    };
+    let wanted: std::collections::HashSet<&str> =
+        entry_names.iter().map(|s| s.as_str()).collect();
+    for record in text.split('\u{1e}') {
+        if out_map.len() == wanted.len() {
+            break;
+        }
+        let record = record.trim_start_matches('\n');
+        if record.is_empty() {
+            continue;
+        }
+        let mut lines = record.lines();
+        let Some(head) = lines.next() else { continue };
+        let parts: Vec<&str> = head.split('\u{1f}').collect();
+        if parts.len() != 4 {
+            continue;
+        }
+        let info = CommitInfo {
+            sha: parts[0].to_string(),
+            author: parts[1].to_string(),
+            timestamp: parts[2].parse().unwrap_or(0),
+            subject: parts[3].to_string(),
+        };
+        for name in lines {
+            let name = name.trim();
+            if name.is_empty() {
+                continue;
+            }
+            let rel = name.strip_prefix(&prefix).unwrap_or(name);
+            let entry = rel.split('/').next().unwrap_or("");
+            if wanted.contains(entry) && !out_map.contains_key(entry) {
+                out_map.insert(entry.to_string(), info.clone());
+                if out_map.len() == wanted.len() {
+                    break;
+                }
+            }
+        }
+    }
+    out_map
+}
+
+/// One line of `git blame` output.
+#[derive(Debug, Clone)]
+pub struct BlameLine {
+    pub sha: String,
+    pub author: String,
+    pub timestamp: i64,
+    pub line_no: usize,
+    pub text: String,
+}
+
+/// Blame for one file at a ref, from `git blame --porcelain`
+/// (one subprocess for the whole file). Boundary commits keep
+/// their `^`-prefixed SHA in the output; the prefix is stripped.
+pub fn blame(repo: &Path, refname: &str, path: &str) -> Result<Vec<BlameLine>, String> {
+    let sha = resolve_commit(repo, refname).ok_or_else(|| "unknown ref".to_string())?;
+    let p = repo.to_string_lossy();
+    let spec = format!("{sha}");
+    let out = run_git_ok(&[
+        "-C", &p, "-c", "core.quotepath=false", "blame", "--porcelain", &spec, "--", path,
+    ])?;
+    let text = String::from_utf8_lossy(&out);
+    let mut lines: Vec<BlameLine> = Vec::new();
+    let mut cur: Option<BlameLine> = None;
+    for raw in text.lines() {
+        if let Some(content) = raw.strip_prefix('\t') {
+            if let Some(mut b) = cur.take() {
+                b.text = content.to_string();
+                lines.push(b);
+            }
+            continue;
+        }
+        let mut parts = raw.splitn(4, ' ');
+        let head = parts.next().unwrap_or("");
+        if head.len() >= 7 && head.trim_start_matches('^').chars().all(|c| c.is_ascii_hexdigit()) {
+            if parts.next().is_some() {
+                let orig: usize = parts.next().and_then(|v| v.parse().ok()).unwrap_or(0);
+                let _ = orig;
+                cur = Some(BlameLine {
+                    sha: head.trim_start_matches('^').to_string(),
+                    author: String::new(),
+                    timestamp: 0,
+                    line_no: lines.len() + 1,
+                    text: String::new(),
+                });
+                continue;
+            }
+        }
+        if let Some(b) = cur.as_mut() {
+            if let Some(v) = raw.strip_prefix("author ") {
+                b.author = v.to_string();
+            } else if let Some(v) = raw.strip_prefix("author-time ") {
+                b.timestamp = v.parse().unwrap_or(0);
+            }
+        }
+    }
+    Ok(lines)
+}
+
 pub fn is_valid_sha(s: &str) -> bool {
     (s.len() == 40 || (s.len() >= 7 && s.len() < 40))
         && s.chars().all(|c| c.is_ascii_hexdigit())
@@ -383,6 +566,28 @@ pub fn branch_tip(repo: &Path, branch: &str) -> Option<String> {
         .ok()
         .map(|out| String::from_utf8_lossy(&out).trim().to_string())
         .filter(|s| !s.is_empty())
+}
+
+/// The commit a fully spelled ref points at, if it exists.
+pub fn ref_tip(repo: &Path, refname: &str) -> Option<String> {
+    let p = repo.to_string_lossy();
+    run_git_ok(&["-C", &p, "rev-parse", "--verify", "--quiet", refname])
+        .ok()
+        .map(|out| String::from_utf8_lossy(&out).trim().to_string())
+        .filter(|s| !s.is_empty())
+}
+
+/// Fetch one ref from another repository on the same disk into a
+/// local ref (force-updated). Used to materialize a fork's head
+/// branch inside the upstream repository for cross-repository
+/// pull requests (`refs/pull-heads/<pr id>`), and by fork sync.
+/// A local fetch copies the missing objects; the source is never
+/// modified.
+pub fn fetch_ref(repo: &Path, from: &Path, src_ref: &str, dst_ref: &str) -> bool {
+    let p = repo.to_string_lossy();
+    let f = from.to_string_lossy();
+    let spec = format!("+{src_ref}:{dst_ref}");
+    run_git_ok(&["-C", &p, "fetch", "--no-tags", "--quiet", &f, &spec]).is_ok()
 }
 
 /// The best common ancestor of two commits, if any.
@@ -675,6 +880,14 @@ pub fn delete_branch(repo: &Path, branch: &str) -> Result<(), String> {
     let p = repo.to_string_lossy();
     let refname = format!("refs/heads/{branch}");
     run_git_ok(&["-C", &p, "update-ref", "-d", &refname])?;
+    Ok(())
+}
+
+/// Delete an arbitrary fully spelled ref (e.g. a temporary
+/// `refs/pull-heads/tmp-*` materialization).
+pub fn delete_ref(repo: &Path, refname: &str) -> Result<(), String> {
+    let p = repo.to_string_lossy();
+    run_git_ok(&["-C", &p, "update-ref", "-d", refname])?;
     Ok(())
 }
 

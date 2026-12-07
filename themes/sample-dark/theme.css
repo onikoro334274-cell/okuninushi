@@ -15,7 +15,13 @@
  * Most of the built-in design is driven by the CSS variables in
  * app.css, so redefining them on :root recolors the bulk of the UI;
  * the remaining rules below restyle the components whose colors are
- * not variable-driven (code blocks, diff rows, kanban cards, ...).
+ * not variable-driven (code blocks, diff rows, kanban cards, the
+ * repository clone panel, ...). The header band and the global menu
+ * need no rules of their own: their white text sits on
+ * var(--header-bg), which the variables above already darken.
+ * Message boxes (p.err, .notice, ...) keep app.css's border width
+ * and style; setting only border-color below is enough, because
+ * this sheet loads later at equal specificity.
  */
 
 :root{
@@ -110,3 +116,12 @@ table.list tr:hover td{background:#23232f}
 .auth-card{background:#22222d}
 .warn{background:#453311;border-color:#7a5c22;color:#f2c877}
 .journal{border-left-color:var(--border)}
+
+/* Components added after this theme's first pass: the repository
+   clone panel (a white card in app.css), the danger button's pale
+   border, the disabled-button hover state (white in app.css) and
+   the draft badge's border (missed by the badge-border pass above). */
+.clone-panel{background:#23232e;box-shadow:0 12px 32px rgba(0,0,0,.5)}
+.btn-danger{border-color:#6e3a30}
+button:disabled:hover,input[type="submit"]:disabled:hover{background:#26262f}
+.badge.draft{border-color:#7a5c22}

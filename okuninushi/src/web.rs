@@ -78,6 +78,33 @@ pub fn fmt_ts(ts: i64) -> String {
     crate::tz::current_tz().format(ts)
 }
 
+/// Relative time for list rows (GitHub-style "3 hours ago"),
+/// falling back to the absolute date past ~30 days. Used by the
+/// repository browser's commit bar and per-entry commit cells.
+pub fn fmt_ago(lang: &str, ts: i64) -> String {
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs() as i64)
+        .unwrap_or(0);
+    let diff = now.saturating_sub(ts);
+    let n = |count: i64, key: &str| {
+        i18n::tf(lang, key, &[("count", &count.to_string())])
+    };
+    if diff < 60 {
+        i18n::t(lang, "time.ago.now")
+    } else if diff < 3600 {
+        n(diff / 60, "time.ago.minutes")
+    } else if diff < 86_400 {
+        n(diff / 3600, "time.ago.hours")
+    } else if diff < 86_400 * 30 {
+        n(diff / 86_400, "time.ago.days")
+    } else if diff < 86_400 * 365 {
+        n(diff / (86_400 * 30), "time.ago.months")
+    } else {
+        n(diff / (86_400 * 365), "time.ago.years")
+    }
+}
+
 
 
 /// ISO 8601 (UTC) rendering of a unix timestamp, for the API's
@@ -214,8 +241,8 @@ pub(crate) fn project_tab_data(
 /// pills: open issues on Issues, and the open PR total on
 /// Repositories. Settings is shown to project admins only.
 /// `active` is one of "overview" / "issues" / "board" /
-/// "gantt" / "repos" / "wiki" / "kb" / "time" / "settings", or
-/// "" for pages that belong to no section (search).
+/// "gantt" / "repos" / "pipelines" / "wiki" / "kb" / "time" /
+/// "settings", or "" for pages that belong to no section (search).
 pub(crate) fn project_sidebar_html(
     lang: &str,
     project: &Project,
@@ -288,6 +315,12 @@ pub(crate) fn project_sidebar_html(
         repos_href,
         i18n::t(lang, "project.repos"),
         Some(open_prs),
+    ));
+    out.push_str(&item(
+        "pipelines",
+        &format!("/{key}/pipelines"),
+        i18n::t(lang, "ci.title"),
+        None,
     ));
     out.push_str(&item(
         "wiki",
@@ -565,8 +598,10 @@ fn layout_inner(
     format!(
         "<!DOCTYPE html>\n<html lang=\"{}\"><head><meta charset=\"utf-8\">\
          <meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">\
-         <title>{} · Okuninushi</title><link rel=\"stylesheet\" href=\"/assets/app.css\">{}</head>\
-         <body{}><a class=\"skip-link\" href=\"#main\">{}</a><header class=\"topbar\">{}<a class=\"brand\" href=\"/\">Okuninushi</a>\
+         <title>{} · Okuninushi</title><link rel=\"stylesheet\" href=\"/assets/app.css\">\
+         <link rel=\"icon\" type=\"image/png\" href=\"/assets/icon-256.png\">\
+         <link rel=\"shortcut icon\" href=\"/favicon.ico\">{}</head>\
+         <body{}><a class=\"skip-link\" href=\"#main\">{}</a><header class=\"topbar\">{}<a class=\"brand\" href=\"/\"><img class=\"brand-icon\" src=\"/assets/icon-256.png\" alt=\"\" width=\"24\" height=\"24\">Okuninushi</a>\
          <div class=\"topbar-right\">{}</div></header>{}\
          <div class=\"shell\">{}<main class=\"content\" id=\"main\">{}</main></div>{}{}</body></html>",
         esc(lang),
@@ -2074,40 +2109,98 @@ pub(crate) fn project_settings_page_inner(
         crate::automation_web::section(state, &project, lang, &csrf, &rule);
     let webhooks_section =
         crate::kotoshironushi_hooks_web::section(state, &project, lang, &csrf, &hook);
+    // Member addition: the candidates are the registered users
+    // who are not members yet, chosen from a select so a login
+    // never has to be looked up on the user administration page
+    // first (DESIGN.md 5.41). The POST contract is unchanged:
+    // the select posts the chosen account's login as `login`.
+    let member_add_section = {
+        let conn = state.db.lock().unwrap();
+        let member_ids: std::collections::HashSet<i64> =
+            db::members_with_ids(&conn, project.id)
+                .unwrap_or_default()
+                .iter()
+                .map(|(uid, _, _, _)| *uid)
+                .collect();
+        let candidates: Vec<_> = db::list_users(&conn)
+            .unwrap_or_default()
+            .into_iter()
+            .filter(|u| !member_ids.contains(&u.id))
+            .collect();
+        if candidates.is_empty() {
+            format!(
+                "<h2>{}</h2><p>{}</p>",
+                i18n::t(lang, "project.member_add"),
+                i18n::t(lang, "project.member_none")
+            )
+        } else {
+            let mut options = String::new();
+            for u in &candidates {
+                options.push_str(&format!(
+                    "<option value=\"{}\">{}</option>",
+                    esc(&u.login),
+                    esc(&user_label_text(&u.display_name, &u.login))
+                ));
+            }
+            format!(
+                "<h2>{}</h2><form method=\"post\" action=\"/{}/members\">{}\
+                 <p><label>{}<br><select name=\"login\" required>{}</select></label> \
+                 <label>{} <select name=\"role\"><option value=\"developer\">developer</option>\
+                 <option value=\"viewer\">viewer</option><option value=\"admin\">admin</option></select></label> \
+                 <button type=\"submit\">{}</button></p></form>",
+                i18n::t(lang, "project.member_add"),
+                esc(&key),
+                csrf_field(&csrf),
+                i18n::t(lang, "project.login_id"),
+                options,
+                i18n::t(lang, "project.col.role"),
+                i18n::t(lang, "common.add")
+            )
+        }
+    };
+    // Layout (DESIGN.md 5.42, GitHub/GitLab settings pattern):
+    // a section navigation on the left and the settings grouped
+    // into cards on the right. This is a re-arrangement of the
+    // same sections — every form, field name and POST target is
+    // unchanged. There is no project-level destructive operation
+    // in the product, so there is no danger-zone card; per-item
+    // delete buttons stay inside their own sections.
     let body = format!(
         "{crumbs}<h1>{}</h1>\
-         <h2 id=\"repo-create\">{}</h2><form method=\"post\" action=\"/{}/repos\">{}\
-         <p><label>{}<br><input name=\"name\" required></label> \
-         <button type=\"submit\">{}</button></p></form>\
-         <h2>{}</h2><form method=\"post\" action=\"/{}/members\">{}\
-         <p><label>{}<br><input name=\"login\" required></label> \
-         <label>{} <select name=\"role\"><option value=\"developer\">developer</option>\
-         <option value=\"viewer\">viewer</option><option value=\"admin\">admin</option></select></label> \
-         <button type=\"submit\">{}</button></p></form>\
+         <div class=\"settings-layout\">\
+         <nav class=\"settings-nav\" aria-label=\"{nav_label}\">\
+         <a href=\"#sec-general\">{nav_general}</a>\
+         <a href=\"#sec-repos\">{nav_repos}</a>\
+         <a href=\"#sec-members\">{nav_members}</a>\
+         <a href=\"#sec-templates\">{nav_templates}</a>\
+         <a href=\"#sec-ci\">{nav_ci}</a>\
+         <a href=\"#sec-integrations\">{nav_integrations}</a>\
+         </nav>\
+         <div class=\"settings-main\">\
+         <section class=\"settings-card\" id=\"sec-general\">\
          <h2>{}</h2><form method=\"post\" action=\"/{}/ai_settings\">{}\
          <p><label><input type=\"checkbox\" name=\"ai_merge_allowed\"{}> {}</label><br>\
          <label><input type=\"checkbox\" name=\"ai_direct_push_allowed\"{}> {}</label></p>\
          <p><button type=\"submit\">{}</button></p></form>\
-         {plugins_section}\
-         {templates_section}\
-         {pr_template_section}\
+         <h2>{}</h2><p>{} <a href=\"/{}/workflow\">{}</a></p>\
+         </section>\
+         <section class=\"settings-card\" id=\"sec-repos\">\
+         <h2 id=\"repo-create\">{}</h2><form method=\"post\" action=\"/{}/repos\">{}\
+         <p><label>{}<br><input name=\"name\" required></label> \
+         <button type=\"submit\">{}</button></p></form>\
          {merge_rules_section}\
-         {ci_sections}\
+         {pr_template_section}\
+         </section>\
+         <section class=\"settings-card\" id=\"sec-members\">{member_add_section}</section>\
+         <section class=\"settings-card\" id=\"sec-templates\">{templates_section}</section>\
+         <section class=\"settings-card\" id=\"sec-ci\">{ci_sections}</section>\
+         <section class=\"settings-card\" id=\"sec-integrations\">\
          {automation_section}\
          {webhooks_section}\
-         <h2>{}</h2><p>{} <a href=\"/{}/workflow\">{}</a></p>",
+         {plugins_section}\
+         </section>\
+         </div></div>",
         i18n::t(lang, "nav.settings"),
-        i18n::t(lang, "project.repo_create"),
-        esc(&key),
-        csrf_field(&csrf),
-        i18n::t(lang, "project.repo_name"),
-        i18n::t(lang, "common.create"),
-        i18n::t(lang, "project.member_add"),
-        esc(&key),
-        csrf_field(&csrf),
-        i18n::t(lang, "project.login_id"),
-        i18n::t(lang, "project.col.role"),
-        i18n::t(lang, "common.add"),
         i18n::t(lang, "project.ai_settings"),
         esc(&key),
         csrf_field(&csrf),
@@ -2120,7 +2213,20 @@ pub(crate) fn project_settings_page_inner(
         i18n::t(lang, "project.settings.workflow_note"),
         esc(&key),
         i18n::t(lang, "workflow.title"),
+        i18n::t(lang, "project.repo_create"),
+        esc(&key),
+        csrf_field(&csrf),
+        i18n::t(lang, "project.repo_name"),
+        i18n::t(lang, "common.create"),
         crumbs = crumbs,
+        nav_label = i18n::t(lang, "settings.nav_label"),
+        nav_general = i18n::t(lang, "settings.nav.general"),
+        nav_repos = i18n::t(lang, "settings.nav.repos"),
+        nav_members = i18n::t(lang, "settings.nav.members"),
+        nav_templates = i18n::t(lang, "settings.nav.templates"),
+        nav_ci = i18n::t(lang, "settings.nav.ci"),
+        nav_integrations = i18n::t(lang, "settings.nav.integrations"),
+        member_add_section = member_add_section,
         plugins_section = plugins_section,
         templates_section = templates_section,
         pr_template_section = pr_template_section,
@@ -2436,6 +2542,79 @@ struct RepoCtx {
     disk: std::path::PathBuf,
     /// The current user's role in the project (admin/developer/viewer).
     role: String,
+    /// Fork display data, resolved at load: the source repository
+    /// as (project key, repo name) when this repository is a fork
+    /// whose source still exists, and how many forks point at
+    /// this repository.
+    fork_source: Option<(String, String)>,
+    fork_count: usize,
+}
+
+/// Where a repository page request goes when the repository is
+/// not at the requested address but a `repo-move` redirect was
+/// recorded for it: members of the destination
+/// project are guided to the new address — GET/HEAD requests with
+/// a 301 that keeps the sub-path and query string, other methods
+/// with a notice page linking there (a redirect cannot carry a
+/// submitted form). Everyone else keeps the plain 404, so the
+/// move does not leak the repository's new home to non-members.
+pub(crate) fn moved_repo_response(
+    state: &AppState,
+    req: &Request,
+    user: &User,
+    key: &str,
+    repo_name: &str,
+) -> Response {
+    let dest_key = {
+        let conn = state.db.lock().unwrap();
+        db::repo_redirect_target(&conn, key, repo_name)
+            .ok()
+            .flatten()
+    };
+    if let Some(dest_key) = dest_key {
+        if load_project_for(state, user, &dest_key).is_some() {
+            let suffix = req
+                .path
+                .strip_prefix(&format!("/{key}"))
+                .unwrap_or("")
+                .split('/')
+                .map(|seg| url_encode(seg, false))
+                .collect::<Vec<_>>()
+                .join("/");
+            let mut url = format!("/{dest_key}{suffix}");
+            if !req.query.is_empty() {
+                let qs = req
+                    .query
+                    .iter()
+                    .map(|(k, v)| {
+                        format!("{}={}", url_encode(k, true), url_encode(v, true))
+                    })
+                    .collect::<Vec<_>>()
+                    .join("&");
+                url.push('?');
+                url.push_str(&qs);
+            }
+            if req.method == "GET" || req.method == "HEAD" {
+                return Response::text(301, "").header("location", &url);
+            }
+            let csrf = futsunushi::csrf_token(&req.headers);
+            let body = format!(
+                "<h1>{}</h1><p>{}</p><p><a href=\"{}\">{} / {}</a></p>",
+                esc(&i18n::t(&user.locale, "repo.moved_title")),
+                esc(&i18n::t(&user.locale, "repo.moved_body")),
+                esc(&url),
+                esc(&dest_key),
+                esc(repo_name),
+            );
+            return page(
+                &i18n::t(&user.locale, "repo.moved_title"),
+                Some(user),
+                &csrf,
+                &body,
+            );
+        }
+    }
+    not_found()
 }
 
 fn load_repo(
@@ -2445,13 +2624,31 @@ fn load_repo(
     repo_name: &str,
 ) -> Result<RepoCtx, Response> {
     let user = require_user(state, &req.headers)?;
-    let (project, role) = load_project_for(state, &user, key).ok_or_else(not_found)?;
+    let (project, role) = match load_project_for(state, &user, key) {
+        Some(pr) => pr,
+        None => return Err(moved_repo_response(state, req, &user, key, repo_name)),
+    };
     let repo = {
         let conn = state.db.lock().unwrap();
-        db::repo_by_name(&conn, project.id, repo_name)
+        db::repo_by_name(&conn, project.id, repo_name).ok().flatten()
+    };
+    let repo = match repo {
+        Some(r) => r,
+        None => return Err(moved_repo_response(state, req, &user, key, repo_name)),
+    };
+    let (fork_source, fork_count) = {
+        let conn = state.db.lock().unwrap();
+        let source = db::fork_source(&conn, repo.id)
             .ok()
             .flatten()
-            .ok_or_else(not_found)?
+            .and_then(|src| {
+                db::project_by_id(&conn, src.project_id)
+                    .ok()
+                    .flatten()
+                    .map(|p| (p.key, src.name.clone()))
+            });
+        let count = db::forks_of(&conn, repo.id).map(|v| v.len()).unwrap_or(0);
+        (source, count)
     };
     let disk = state.config.repos_dir.join(&repo.disk_path);
     Ok(RepoCtx {
@@ -2460,6 +2657,8 @@ fn load_repo(
         repo,
         disk,
         role,
+        fork_source,
+        fork_count,
     })
 }
 
@@ -2708,11 +2907,50 @@ fn repo_header(
     clone_urls: &(String, String),
 ) -> String {
     let lang = &ctx.user.locale;
+    // Fork line: where this repository was forked from (when it
+    // is one), how many forks it has, and the fork / sync
+    // actions. Relations are keyed by repository id, so renames
+    // and project moves never break them.
+    let mut fork_line = String::new();
+    if let Some((src_key, src_name)) = &ctx.fork_source {
+        fork_line.push_str(&format!(
+            "<p class=\"muted\">{} <a href=\"/{}/{}\">{}/{}</a>",
+            esc(&i18n::t(lang, "repo.forked_from")),
+            esc(src_key),
+            esc(src_name),
+            esc(src_key),
+            esc(src_name),
+        ));
+        if ctx.role == "admin" || ctx.role == "developer" {
+            fork_line.push_str(&format!(
+                " · <a href=\"/{}/{}/sync\">{}</a>",
+                esc(&ctx.project.key),
+                esc(&ctx.repo.name),
+                esc(&i18n::t(lang, "repo.sync")),
+            ));
+        }
+        fork_line.push_str("</p>");
+    }
+    fork_line.push_str(&format!(
+        "<p class=\"muted\"><a href=\"/{}/{}/forks\">{}</a> · \
+         <a href=\"/{}/{}/fork\">{}</a></p>",
+        esc(&ctx.project.key),
+        esc(&ctx.repo.name),
+        esc(&i18n::tf(
+            lang,
+            "repo.forks.count",
+            &[("count", &ctx.fork_count.to_string())],
+        )),
+        esc(&ctx.project.key),
+        esc(&ctx.repo.name),
+        esc(&i18n::t(lang, "repo.fork")),
+    ));
     format!(
-        "<h1><a href=\"/{}\">{}</a> / {}</h1>{}{}{}",
+        "<h1><a href=\"/{}\">{}</a> / {}</h1>{}{}{}{}",
         esc(&ctx.project.key),
         esc(&ctx.project.name),
         esc(&ctx.repo.name),
+        fork_line,
         branch_switch(ctx, refname, switch_action, switch_path),
         clone_box_html(lang, &clone_urls.0, &clone_urls.1),
         repo_nav_html(
@@ -2856,10 +3094,14 @@ fn rewrite_readme_dest(
     }
 }
 
-/// Serve one repository file raw, for the image references a
-/// rendered README makes. Only image extensions are served;
-/// everything else — and any missing file — answers 404, so
-/// this route can never become a general file download.
+/// Serve one repository file raw. Two audiences: the image
+/// references a rendered README makes (image extensions, shown
+/// inline), and the blob page's Raw / Download actions (any
+/// file; text is served as text/plain, everything else as
+/// application/octet-stream, and `?download=1` adds an attachment
+/// disposition). The strict CSP + nosniff headers stay, so even
+/// an HTML file in a repository is never rendered as a page from
+/// this origin. Missing files answer 404.
 pub async fn raw_file(state: AppState, req: Request) -> Response {
     let key = req.param("key").unwrap_or("").to_string();
     let repo_name = req.param("repo").unwrap_or("").to_string();
@@ -2880,6 +3122,12 @@ pub async fn raw_file(state: AppState, req: Request) -> Response {
         .filter(|_| path.contains('.'))
         .unwrap_or("")
         .to_ascii_lowercase();
+    let is_text = !matches!(
+        ext.as_str(),
+        "png" | "jpg" | "jpeg" | "gif" | "webp" | "svg" | "bmp" | "ico"
+            | "avif" | "zip" | "gz" | "tar" | "pdf" | "exe" | "bin" | "woff"
+            | "woff2" | "ttf" | "mp3" | "mp4" | "wasm"
+    );
     let content_type = match ext.as_str() {
         "png" => "image/png",
         "jpg" | "jpeg" => "image/jpeg",
@@ -2889,7 +3137,9 @@ pub async fn raw_file(state: AppState, req: Request) -> Response {
         "bmp" => "image/bmp",
         "ico" => "image/x-icon",
         "avif" => "image/avif",
-        _ => return not_found(),
+        "pdf" => "application/pdf",
+        _ if is_text => "text/plain; charset=utf-8",
+        _ => "application/octet-stream",
     };
     let refname = req
         .query_get("ref")
@@ -2900,9 +3150,26 @@ pub async fn raw_file(state: AppState, req: Request) -> Response {
         Ok(b) => b,
         Err(_) => return not_found(),
     };
-    Response::bytes(200, content_type, bytes)
+    // Binary payloads that are not known-safe types are only
+    // served as downloads, never inline.
+    let download = req.query_get("download").map(|v| v == "1").unwrap_or(false)
+        || (!is_text && !matches!(ext.as_str(),
+            "png" | "jpg" | "jpeg" | "gif" | "webp" | "svg" | "bmp" | "ico" | "avif" | "pdf"));
+    let mut resp = Response::bytes(200, content_type, bytes)
         .header("X-Content-Type-Options", "nosniff")
-        .header("Content-Security-Policy", "default-src 'none'; sandbox")
+        .header("Content-Security-Policy", "default-src 'none'; sandbox");
+    if download {
+        let base = path.rsplit('/').next().unwrap_or("file");
+        let safe: String = base
+            .chars()
+            .filter(|c| *c != '"' && *c != '\\' && !c.is_control())
+            .collect();
+        resp = resp.header(
+            "Content-Disposition",
+            &format!("attachment; filename=\"{safe}\""),
+        );
+    }
+    resp
 }
 
 pub async fn repo_home(state: AppState, req: Request) -> Response {
@@ -2947,6 +3214,34 @@ fn tree_inner(state: &AppState, req: &Request, q: &BrowseQuery) -> Response {
     let entries = match git_ops::list_tree(&ctx.disk, &refname, &path) {
         Ok(e) => e,
         Err(_) => return not_found(),
+    };
+    // GitHub-style browsing context: the newest commit for this
+    // directory (the bar over the listing) and, per entry, the
+    // newest commit that touched it — the latter from ONE
+    // directory-scoped history walk, never one query per row.
+    let entry_names: Vec<String> = entries.iter().map(|e| e.name.clone()).collect();
+    let entry_commits =
+        git_ops::last_commits_for_entries(&ctx.disk, &refname, &path, &entry_names);
+    let head_commit = git_ops::last_commit_for_path(&ctx.disk, &refname, &path);
+    let lang = &ctx.user.locale;
+    let commit_bar = match &head_commit {
+        Some(c) => format!(
+            "<div class=\"commit-bar\"><span class=\"commit-author\">{}</span> \
+             <a class=\"commit-subject\" href=\"/{}/{}/commit/{}\">{}</a> \
+             <span class=\"commit-right\"><a href=\"/{}/{}/commit/{}\"><code>{}</code></a> \
+             <span class=\"muted\">{}</span></span></div>",
+            esc(&c.author),
+            esc(&key),
+            esc(&repo_name),
+            esc(&c.sha),
+            esc(&c.subject),
+            esc(&key),
+            esc(&repo_name),
+            esc(&c.sha),
+            esc(&c.sha.chars().take(7).collect::<String>()),
+            esc(&fmt_ago(lang, c.timestamp)),
+        ),
+        None => String::new(),
     };
     // Path trail inside the repository (the Redmine repository
     // breadcrumb pattern), rendered with the shared breadcrumb
@@ -2999,15 +3294,31 @@ fn tree_inner(state: &AppState, req: &Request, q: &BrowseQuery) -> Response {
         } else {
             (FILE_ICON, "blob")
         };
+        let (msg_cell, time_cell) = match entry_commits.get(&e.name) {
+            Some(c) => (
+                format!(
+                    "<a href=\"/{}/{}/commit/{}\">{}</a>",
+                    esc(&key),
+                    esc(&repo_name),
+                    esc(&c.sha),
+                    esc(&c.subject)
+                ),
+                esc(&fmt_ago(lang, c.timestamp)),
+            ),
+            None => (String::new(), String::new()),
+        };
         rows.push_str(&format!(
-            "<tr><td>{} <a href=\"/{}/{}/{}?ref={}&path={}\">{}</a></td></tr>",
+            "<tr><td>{} <a href=\"/{}/{}/{}?ref={}&path={}\">{}</a></td>\
+             <td class=\"tree-msg\">{}</td><td class=\"tree-time\">{}</td></tr>",
             icon,
             esc(&key),
             esc(&repo_name),
             kind_path,
             url_encode(&refname, false),
             url_encode(&child_path, true),
-            esc(&e.name)
+            esc(&e.name),
+            msg_cell,
+            time_cell
         ));
     }
     // README at the repository root: the first matching entry
@@ -3074,9 +3385,10 @@ fn tree_inner(state: &AppState, req: &Request, q: &BrowseQuery) -> Response {
     let tree_action = format!("/{}/{}/tree", esc(&key), esc(&repo_name));
     let sidebar = project_sidebar(state, &ctx.user.locale, &ctx.project, &ctx.role, "repos");
     let body = format!(
-        "{}{}<table class=\"tree-list\">{}</table>{}",
+        "{}{}{}<table class=\"tree-list\">{}</table>{}",
         repo_header(&ctx, &refname, &tree_action, Some(&path), "tree", &clones),
         crumbs,
+        commit_bar,
         rows,
         readme_html
     );
@@ -3157,26 +3469,60 @@ pub async fn blob_page(state: AppState, req: Request) -> Response {
         db::list_blob_comments(&conn, ctx.repo.id, &commit_sha, &path).unwrap_or_default()
     };
     let focus_line: i64 = req.query_get("cline").and_then(|v| v.parse().ok()).unwrap_or(0);
+    let file_actions = format!(
+        "<span class=\"file-actions\">\
+         <a href=\"/{}/{}/raw?ref={}&path={}\">{}</a> \
+         <a href=\"/{}/{}/raw?ref={}&path={}&download=1\">{}</a> \
+         <a href=\"/{}/{}/blame?ref={}&path={}\">{}</a> \
+         <button type=\"button\" class=\"copy-file-btn\" data-url=\"/{}/{}/raw?ref={}&path={}\" \
+         data-copied=\"{}\">{}</button></span>",
+        esc(&key),
+        esc(&repo_name),
+        url_encode(&refname, false),
+        url_encode(&path, true),
+        i18n::t(lang, "blob.raw"),
+        esc(&key),
+        esc(&repo_name),
+        url_encode(&refname, false),
+        url_encode(&path, true),
+        i18n::t(lang, "blob.download"),
+        esc(&key),
+        esc(&repo_name),
+        url_encode(&refname, false),
+        url_encode(&path, true),
+        i18n::t(lang, "blob.blame"),
+        esc(&key),
+        esc(&repo_name),
+        url_encode(&refname, false),
+        url_encode(&path, true),
+        esc(&i18n::t(lang, "repo.copied")),
+        i18n::t(lang, "blob.copy"),
+    );
     let inner = if content.contains(&0) {
         format!(
-            "<div class=\"file-box\"><div class=\"file-head\"><code>{}</code></div>\
+            "<div class=\"file-box\"><div class=\"file-head\"><code>{}</code>{}</div>\
              <p class=\"file-note\">{}</p></div>",
             esc(&path),
+            file_actions,
             i18n::t(lang, "blob.binary")
         )
     } else {
         let text = String::from_utf8_lossy(&content);
+        // Syntax highlighting (server-side, per line; unknown
+        // file types and oversized files come back plain).
+        let highlighted = crate::highlight::highlight_lines(&path, &text);
         let mut rows = String::new();
         let mut count = 0usize;
-        for line in text.lines() {
+        for line_html in &highlighted {
             count += 1;
             rows.push_str(&format!(
-                "<tr id=\"L{}\"><td class=\"ln\">{}</td><td class=\"code\">{} \
+                "<tr id=\"L{}\"><td class=\"ln\"><a href=\"#L{}\">{}</a></td><td class=\"code\">{} \
                  <a class=\"line-comment-link\" href=\"/{}/{}/blob?ref={}&path={}&cline={}#blob-comments\" \
                  title=\"{}\">💬</a></td></tr>",
                 count,
                 count,
-                esc(line),
+                count,
+                line_html,
                 esc(&key),
                 esc(&repo_name),
                 url_encode(&refname, false),
@@ -3195,10 +3541,11 @@ pub async fn blob_page(state: AppState, req: Request) -> Response {
         );
         format!(
             "<div class=\"file-box\"><div class=\"file-head\"><code>{}</code>\
-             <span class=\"file-meta\">{}</span></div>\
+             <span class=\"file-meta\">{}</span>{}</div>\
              <div class=\"file-scroll\"><table class=\"diff\">{}</table></div></div>",
             esc(&path),
             esc(&meta),
+            file_actions,
             rows
         )
     };
@@ -3291,6 +3638,124 @@ pub async fn blob_page(state: AppState, req: Request) -> Response {
         repo_header(&ctx, &refname, &blob_action, Some(&path), "tree", &clones),
         inner,
         comments_html
+    );
+    page_project(&ctx.repo.name.clone(), Some(&ctx.user), &csrf, &body, sidebar)
+}
+
+/// Blame view for one file: every line annotated with the commit
+/// that last touched it (author, short hash linking to the
+/// commit page, relative time), grouped so a run of lines from
+/// one commit shows its annotation once. One `git blame
+/// --porcelain` call per view.
+pub async fn blame_page(state: AppState, req: Request) -> Response {
+    let key = req.param("key").unwrap_or("").to_string();
+    let repo_name = req.param("repo").unwrap_or("").to_string();
+    let ctx = match load_repo(&state, &req, &key, &repo_name) {
+        Ok(c) => c,
+        Err(r) => return r,
+    };
+    let csrf = futsunushi::csrf_token(&req.headers);
+    let q = browse_query(&req);
+    let refname = q
+        .reference
+        .clone()
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| ctx.repo.default_branch.clone());
+    let path = q.path.clone().unwrap_or_default();
+    if path.is_empty() || !git_ops::valid_repo_path(&path) {
+        return not_found();
+    }
+    let lang = &ctx.user.locale;
+    let mut path_items: Vec<(String, String)> = Vec::new();
+    {
+        let segs: Vec<&str> = path.split('/').collect();
+        let mut acc = String::new();
+        for (idx, seg) in segs.iter().enumerate() {
+            if !acc.is_empty() {
+                acc.push('/');
+            }
+            acc.push_str(seg);
+            let kind = if idx + 1 == segs.len() { "blame" } else { "tree" };
+            path_items.push((
+                seg.to_string(),
+                format!(
+                    "/{}/{}/{}?ref={}&path={}",
+                    key,
+                    repo_name,
+                    kind,
+                    url_encode(&refname, false),
+                    url_encode(&acc, true)
+                ),
+            ));
+        }
+    }
+    let crumbs = repo_crumbs(&ctx, path_items);
+    let blob_action = format!("/{}/{}/blob", esc(&key), esc(&repo_name));
+    let sidebar = project_sidebar(&state, &ctx.user.locale, &ctx.project, &ctx.role, "repos");
+    let clones = clone_urls(&state, &req, &key, &repo_name);
+    let blame = match git_ops::blame(&ctx.disk, &refname, &path) {
+        Ok(b) => b,
+        Err(e) => {
+            let body = format!(
+                "{}{}<p>{}</p>",
+                crumbs,
+                repo_header(&ctx, &refname, &blob_action, Some(&path), "tree", &clones),
+                esc(&e)
+            );
+            return page_project(&ctx.repo.name.clone(), Some(&ctx.user), &csrf, &body, sidebar);
+        }
+    };
+    let text = git_ops::read_blob(&ctx.disk, &refname, &path)
+        .map(|b| String::from_utf8_lossy(&b).into_owned())
+        .unwrap_or_default();
+    let highlighted = crate::highlight::highlight_lines(&path, &text);
+    let mut rows = String::new();
+    let mut prev_sha = String::new();
+    for (i, b) in blame.iter().enumerate() {
+        let meta = if b.sha != prev_sha {
+            prev_sha = b.sha.clone();
+            format!(
+                "<span class=\"blame-author\">{}</span> \
+                 <a href=\"/{}/{}/commit/{}\"><code>{}</code></a> \
+                 <span class=\"muted\">{}</span>",
+                esc(&b.author),
+                esc(&key),
+                esc(&repo_name),
+                esc(&b.sha),
+                esc(&b.sha.chars().take(7).collect::<String>()),
+                esc(&fmt_ago(lang, b.timestamp)),
+            )
+        } else {
+            String::new()
+        };
+        let code = highlighted
+            .get(i)
+            .cloned()
+            .unwrap_or_else(|| esc(&b.text));
+        rows.push_str(&format!(
+            "<tr id=\"L{}\"><td class=\"blame-meta\">{}</td>\
+             <td class=\"ln\"><a href=\"#L{}\">{}</a></td>\
+             <td class=\"code\">{}</td></tr>",
+            b.line_no, meta, b.line_no, b.line_no, code
+        ));
+    }
+    let inner = format!(
+        "<div class=\"file-box\"><div class=\"file-head\"><code>{}</code>\
+         <span class=\"file-actions\"><a href=\"/{}/{}/blob?ref={}&path={}\">{}</a></span></div>\
+         <div class=\"file-scroll\"><table class=\"diff blame-table\">{}</table></div></div>",
+        esc(&path),
+        esc(&key),
+        esc(&repo_name),
+        url_encode(&refname, false),
+        url_encode(&path, true),
+        i18n::t(lang, "blob.back_to_file"),
+        rows
+    );
+    let body = format!(
+        "{}{}{}",
+        crumbs,
+        repo_header(&ctx, &refname, &blob_action, Some(&path), "tree", &clones),
+        inner
     );
     page_project(&ctx.repo.name.clone(), Some(&ctx.user), &csrf, &body, sidebar)
 }
@@ -3871,13 +4336,17 @@ pub async fn settings_page(state: AppState, req: Request) -> Response {
         let conn = state.db.lock().unwrap();
         db::user_timezone(&conn, user.id).ok().flatten().unwrap_or_default()
     };
-    let tz_site_label = if state.config.site_timezone.spec.is_empty() {
-        state.config.site_timezone.label.clone()
+    // The note names the *effective* site default: the site
+    // setting (admin screen) when one is saved, else the
+    // environment value.
+    let site_tz = {
+        let conn = state.db.lock().unwrap();
+        crate::tz::effective_site_default(&conn, &state.config.site_timezone)
+    };
+    let tz_site_label = if site_tz.spec.is_empty() {
+        site_tz.label.clone()
     } else {
-        format!(
-            "{} ({})",
-            state.config.site_timezone.spec, state.config.site_timezone.label
-        )
+        format!("{} ({})", site_tz.spec, site_tz.label)
     };
     let crumbs = root_crumbs(
         lang,
@@ -4374,8 +4843,24 @@ pub async fn repo_delete_page(state: AppState, req: Request) -> Response {
     );
     let sidebar = project_sidebar(&state, &ctx.user.locale, &ctx.project, &ctx.role, "repos");
     let clones = clone_urls(&state, &req, key, name);
+    // History rescan section: sits above the danger zone on
+    // this admin-only page; the submit handler is
+    // `repo_rescan_refs_submit`.
+    let rescan_section = format!(
+        "<section><h2>{}</h2><p>{}</p>\
+         <form method=\"post\" action=\"/{}/{}/rescan-refs\">{}\
+         <p><label><input type=\"checkbox\" name=\"apply_effects\"> {}</label></p>\
+         <p><button type=\"submit\">{}</button></p></form></section>",
+        i18n::t(lang, "repo.rescan.title"),
+        i18n::t(lang, "repo.rescan.note"),
+        esc(&ctx.project.key),
+        esc(&ctx.repo.name),
+        csrf_field(&csrf),
+        i18n::t(lang, "repo.rescan.apply_effects"),
+        i18n::t(lang, "repo.rescan.submit")
+    );
     let body = format!(
-        "{}{}<div class=\"danger-zone\"><h2>{}</h2><p>{}</p>\
+        "{}{}{}<div class=\"danger-zone\"><h2>{}</h2><p>{}</p>\
          <form method=\"post\" action=\"/{}/{}/delete\">{}\
          <p><label>{}<br><input name=\"confirm_name\" required></label></p>\
          <p><button type=\"submit\" class=\"btn-danger\">{}</button></p></form></div>",
@@ -4388,6 +4873,7 @@ pub async fn repo_delete_page(state: AppState, req: Request) -> Response {
             "delete",
             &clones
         ),
+        rescan_section,
         i18n::t(lang, "repo.delete.title"),
         i18n::tf(lang, "repo.delete.warning", &[("name", &ctx.repo.name)]),
         esc(&ctx.project.key),
@@ -4426,6 +4912,598 @@ pub async fn repo_delete_submit(state: AppState, req: Request) -> Response {
     }
     let _ = std::fs::remove_dir_all(&ctx.disk);
     redirect(&format!("/{key}"))
+}
+
+/// Projects the user may fork INTO: those where they hold a
+/// writer role (admin/developer) — the fork lands under the
+/// destination project's rules, per the fork spec.
+fn fork_dest_projects(state: &AppState, user: &User) -> Vec<Project> {
+    let conn = state.db.lock().unwrap();
+    db::projects_for_user(&conn, user.id, user.is_admin)
+        .unwrap_or_default()
+        .into_iter()
+        .filter(|p| {
+            matches!(
+                db::member_role(&conn, p.id, user)
+                    .ok()
+                    .flatten()
+                    .as_deref(),
+                Some("admin") | Some("developer")
+            )
+        })
+        .collect()
+}
+
+/// Shared page frame for the fork / forks / sync pages.
+fn fork_page(
+    state: &AppState,
+    req: &Request,
+    ctx: &RepoCtx,
+    title_key: &str,
+    tail_label: String,
+    tail_path: String,
+    section: String,
+) -> Response {
+    let csrf = futsunushi::csrf_token(&req.headers);
+    let lang = &ctx.user.locale;
+    let crumbs = repo_crumbs(ctx, vec![(tail_label, tail_path)]);
+    let tree_action = format!(
+        "/{}/{}/tree",
+        esc(&ctx.project.key),
+        esc(&ctx.repo.name)
+    );
+    let sidebar = project_sidebar(state, lang, &ctx.project, &ctx.role, "repos");
+    let clones = clone_urls(state, req, &ctx.project.key, &ctx.repo.name);
+    let body = format!(
+        "{}{}{}",
+        crumbs,
+        repo_header(
+            ctx,
+            &ctx.repo.default_branch,
+            &tree_action,
+            None,
+            "tree",
+            &clones,
+        ),
+        section
+    );
+    let title = i18n::t(lang, title_key);
+    page_project(&title, Some(&ctx.user), &csrf, &body, sidebar)
+}
+
+fn fork_form_section(
+    ctx: &RepoCtx,
+    csrf: &str,
+    dests: &[Project],
+    error: Option<&str>,
+) -> String {
+    let lang = &ctx.user.locale;
+    let mut out = format!(
+        "<section><h2>{}</h2><p>{}</p>",
+        esc(&i18n::t(lang, "repo.fork.title")),
+        esc(&i18n::t(lang, "repo.fork.note")),
+    );
+    if let Some(e) = error {
+        out.push_str(&format!("<p class=\"error\">{}</p>", esc(e)));
+    }
+    if dests.is_empty() {
+        out.push_str(&format!(
+            "<p>{}</p></section>",
+            esc(&i18n::t(lang, "repo.fork.none"))
+        ));
+        return out;
+    }
+    let mut opts = String::new();
+    for p in dests {
+        let sel = if p.id == ctx.project.id { " selected" } else { "" };
+        opts.push_str(&format!(
+            "<option value=\"{}\"{}>{} ({})</option>",
+            p.id,
+            sel,
+            esc(&p.name),
+            esc(&p.key),
+        ));
+    }
+    out.push_str(&format!(
+        "<form method=\"post\" action=\"/{}/{}/fork\" class=\"vform\">{}\
+         <p><label>{} <select name=\"dest_project_id\">{}</select></label></p>\
+         <p><label>{} <input name=\"name\" value=\"{}\" required></label></p>\
+         <p><button type=\"submit\" class=\"btn-primary\">{}</button></p></form></section>",
+        esc(&ctx.project.key),
+        esc(&ctx.repo.name),
+        csrf_field(csrf),
+        esc(&i18n::t(lang, "repo.fork.dest_project")),
+        opts,
+        esc(&i18n::t(lang, "repo.fork.name")),
+        esc(&ctx.repo.name),
+        esc(&i18n::t(lang, "repo.fork.submit")),
+    ));
+    out
+}
+
+pub async fn repo_fork_page(state: AppState, req: Request) -> Response {
+    let key = req.param("key").unwrap_or_default().to_string();
+    let name = req.param("repo").unwrap_or_default().to_string();
+    let ctx = match load_repo(&state, &req, &key, &name) {
+        Ok(c) => c,
+        Err(r) => return r,
+    };
+    let csrf = futsunushi::csrf_token(&req.headers);
+    let dests = fork_dest_projects(&state, &ctx.user);
+    let section = fork_form_section(&ctx, &csrf, &dests, None);
+    fork_page(
+        &state,
+        &req,
+        &ctx,
+        "repo.fork.title",
+        i18n::t(&ctx.user.locale, "repo.fork"),
+        format!("/{}/{}/fork", ctx.project.key, ctx.repo.name),
+        section,
+    )
+}
+
+pub async fn repo_fork_submit(state: AppState, req: Request) -> Response {
+    let key = req.param("key").unwrap_or_default().to_string();
+    let name = req.param("repo").unwrap_or_default().to_string();
+    let ctx = match load_repo(&state, &req, &key, &name) {
+        Ok(c) => c,
+        Err(r) => return r,
+    };
+    let form = req.form();
+    if !futsunushi::csrf_valid(&req.headers, &field(&form, "csrf_token")) {
+        return forbidden();
+    }
+    let lang = ctx.user.locale.clone();
+    let csrf = futsunushi::csrf_token(&req.headers);
+    let dests = fork_dest_projects(&state, &ctx.user);
+    let dest_id: i64 = field(&form, "dest_project_id").parse().unwrap_or(0);
+    let new_name = field(&form, "name").trim().to_string();
+    let fail = |ctx: &RepoCtx, msg: String| {
+        let section = fork_form_section(ctx, &csrf, &dests, Some(&msg));
+        fork_page(
+            &state,
+            &req,
+            ctx,
+            "repo.fork.title",
+            i18n::t(&lang, "repo.fork"),
+            format!("/{}/{}/fork", ctx.project.key, ctx.repo.name),
+            section,
+        )
+    };
+    let dest = match dests.iter().find(|p| p.id == dest_id) {
+        Some(p) => p.clone(),
+        None => return fail(&ctx, i18n::t(&lang, "repo.fork.none")),
+    };
+    if !futsunushi::valid_slug(&new_name) {
+        return fail(
+            &ctx,
+            i18n::t(&lang, "repo.fork.error.name_taken"),
+        );
+    }
+    // Name collision in the destination project: stop, never
+    // overwrite (the fork spec).
+    let taken = {
+        let conn = state.db.lock().unwrap();
+        db::repo_by_name(&conn, dest.id, &new_name)
+            .ok()
+            .flatten()
+            .is_some()
+    };
+    let dest_rel = format!("{}/{}.git", dest.key, new_name);
+    let dest_abs = state.config.repos_dir.join(&dest_rel);
+    if taken || dest_abs.exists() {
+        return fail(
+            &ctx,
+            i18n::t(&lang, "repo.fork.error.name_taken"),
+        );
+    }
+    // Server-side copy. A local `git clone --bare` hardlinks the
+    // object store, so forking a large repository is cheap; the
+    // clone's `origin` remote (pointing back at the source path)
+    // is removed — the fork relation lives in the database, not
+    // in git config.
+    let src_abs = ctx.disk.clone();
+    let clone_out = std::process::Command::new("git")
+        .arg("clone")
+        .arg("--bare")
+        .arg("--quiet")
+        .arg(&src_abs)
+        .arg(&dest_abs)
+        .output();
+    match clone_out {
+        Ok(out) if out.status.success() => {}
+        Ok(out) => {
+            eprintln!(
+                "okuninushi: fork clone {} -> {} failed: {}",
+                src_abs.display(),
+                dest_abs.display(),
+                String::from_utf8_lossy(&out.stderr).trim()
+            );
+            let _ = std::fs::remove_dir_all(&dest_abs);
+            return Response::text(
+                500,
+                &i18n::t(&lang, "repo.create_failed"),
+            );
+        }
+        Err(e) => {
+            eprintln!("okuninushi: fork clone could not start: {e}");
+            return Response::text(
+                500,
+                &i18n::t(&lang, "repo.create_failed"),
+            );
+        }
+    }
+    let _ = std::process::Command::new("git")
+        .arg("-C")
+        .arg(&dest_abs)
+        .arg("remote")
+        .arg("remove")
+        .arg("origin")
+        .output();
+    let created = {
+        let conn = state.db.lock().unwrap();
+        db::create_repository(
+            &conn,
+            dest.id,
+            &new_name,
+            &dest_rel,
+            &ctx.repo.default_branch,
+        )
+        .and_then(|id| db::record_fork(&conn, id, ctx.repo.id, ctx.user.id).map(|_| id))
+    };
+    match created {
+        Ok(_) => redirect(&format!("/{}/{}", dest.key, new_name)),
+        Err(e) => {
+            eprintln!("okuninushi: fork record failed: {e}");
+            let _ = std::fs::remove_dir_all(&dest_abs);
+            Response::text(500, &i18n::t(&lang, "repo.create_failed"))
+        }
+    }
+}
+
+pub async fn repo_forks_page(state: AppState, req: Request) -> Response {
+    let key = req.param("key").unwrap_or_default().to_string();
+    let name = req.param("repo").unwrap_or_default().to_string();
+    let ctx = match load_repo(&state, &req, &key, &name) {
+        Ok(c) => c,
+        Err(r) => return r,
+    };
+    let lang = &ctx.user.locale;
+    let forks = {
+        let conn = state.db.lock().unwrap();
+        db::forks_of(&conn, ctx.repo.id)
+            .unwrap_or_default()
+            .into_iter()
+            .map(|f| {
+                let project = db::project_by_id(&conn, f.project_id)
+                    .ok()
+                    .flatten();
+                let count = db::forks_of(&conn, f.id).map(|v| v.len()).unwrap_or(0);
+                (f, project, count)
+            })
+            .collect::<Vec<_>>()
+    };
+    let mut section = format!(
+        "<section><h2>{}</h2>",
+        esc(&i18n::t(lang, "repo.forks"))
+    );
+    if forks.is_empty() {
+        section.push_str(&format!(
+            "<p>{}</p></section>",
+            esc(&i18n::t(lang, "repo.forks.empty"))
+        ));
+    } else {
+        section.push_str("<table><tbody>");
+        for (f, project, count) in &forks {
+            let Some(p) = project else { continue };
+            section.push_str(&format!(
+                "<tr><td><a href=\"/{}/{}\">{} / {}</a></td><td>{}</td></tr>",
+                esc(&p.key),
+                esc(&f.name),
+                esc(&p.key),
+                esc(&f.name),
+                esc(&i18n::tf(
+                    lang,
+                    "repo.forks.count",
+                    &[("count", &count.to_string())],
+                )),
+            ));
+        }
+        section.push_str("</tbody></table></section>");
+    }
+    fork_page(
+        &state,
+        &req,
+        &ctx,
+        "repo.forks",
+        i18n::t(lang, "repo.forks"),
+        format!("/{}/{}/forks", ctx.project.key, ctx.repo.name),
+        section,
+    )
+}
+
+pub async fn repo_sync_page(state: AppState, req: Request) -> Response {
+    let key = req.param("key").unwrap_or_default().to_string();
+    let name = req.param("repo").unwrap_or_default().to_string();
+    let ctx = match load_repo(&state, &req, &key, &name) {
+        Ok(c) => c,
+        Err(r) => return r,
+    };
+    if ctx.role != "admin" && ctx.role != "developer" {
+        return forbidden();
+    }
+    let lang = &ctx.user.locale;
+    let csrf = futsunushi::csrf_token(&req.headers);
+    let section = match &ctx.fork_source {
+        None => format!(
+            "<section><h2>{}</h2><p>{}</p></section>",
+            esc(&i18n::t(lang, "repo.sync.title")),
+            esc(&i18n::t(lang, "repo.sync.not_fork")),
+        ),
+        Some((src_key, src_name)) => format!(
+            "<section><h2>{}</h2><p>{}</p>\
+             <p>{} <a href=\"/{}/{}\">{}/{}</a></p>\
+             <form method=\"post\" action=\"/{}/{}/sync-upstream\">{}\
+             <p><button type=\"submit\" class=\"btn-primary\">{}</button></p></form></section>",
+            esc(&i18n::t(lang, "repo.sync.title")),
+            esc(&i18n::t(lang, "repo.sync.note")),
+            esc(&i18n::t(lang, "repo.forked_from")),
+            esc(src_key),
+            esc(src_name),
+            esc(src_key),
+            esc(src_name),
+            esc(&ctx.project.key),
+            esc(&ctx.repo.name),
+            csrf_field(&csrf),
+            esc(&i18n::t(lang, "repo.sync.submit")),
+        ),
+    };
+    fork_page(
+        &state,
+        &req,
+        &ctx,
+        "repo.sync.title",
+        i18n::t(lang, "repo.sync"),
+        format!("/{}/{}/sync", ctx.project.key, ctx.repo.name),
+        section,
+    )
+}
+
+/// Sync fork (GitHub's "Sync fork"): bring the upstream default
+/// branch into this fork's default branch — fast-forward when
+/// the fork is merely behind, a merge commit when it diverged,
+/// and no change at all on conflict.
+pub async fn repo_sync_submit(state: AppState, req: Request) -> Response {
+    let key = req.param("key").unwrap_or_default().to_string();
+    let name = req.param("repo").unwrap_or_default().to_string();
+    let ctx = match load_repo(&state, &req, &key, &name) {
+        Ok(c) => c,
+        Err(r) => return r,
+    };
+    if ctx.role != "admin" && ctx.role != "developer" {
+        return forbidden();
+    }
+    let form = req.form();
+    if !futsunushi::csrf_valid(&req.headers, &field(&form, "csrf_token")) {
+        return forbidden();
+    }
+    let lang = ctx.user.locale.clone();
+    let result_section = |msg: String| {
+        format!(
+            "<section><h2>{}</h2><p>{}</p>\
+             <p><a href=\"/{}/{}\">{} / {}</a></p></section>",
+            esc(&i18n::t(&lang, "repo.sync.title")),
+            esc(&msg),
+            esc(&ctx.project.key),
+            esc(&ctx.repo.name),
+            esc(&ctx.project.key),
+            esc(&ctx.repo.name),
+        )
+    };
+    let reply = |msg: String| {
+        fork_page(
+            &state,
+            &req,
+            &ctx,
+            "repo.sync.title",
+            i18n::t(&lang, "repo.sync"),
+            format!("/{}/{}/sync", ctx.project.key, ctx.repo.name),
+            result_section(msg),
+        )
+    };
+    let source = {
+        let conn = state.db.lock().unwrap();
+        db::fork_source(&conn, ctx.repo.id).ok().flatten()
+    };
+    let Some(source) = source else {
+        return reply(i18n::t(&lang, "repo.sync.not_fork"));
+    };
+    let src_disk = state.config.repos_dir.join(&source.disk_path);
+    let src_key = {
+        let conn = state.db.lock().unwrap();
+        db::project_by_id(&conn, source.project_id)
+            .ok()
+            .flatten()
+            .map(|p| p.key)
+            .unwrap_or_default()
+    };
+    let tmp_ref = "refs/sync-upstream";
+    if !git_ops::fetch_ref(
+        &ctx.disk,
+        &src_disk,
+        &format!("refs/heads/{}", source.default_branch),
+        tmp_ref,
+    ) {
+        return reply(i18n::t(&lang, "repo.sync.done_uptodate"));
+    }
+    let up_tip = git_ops::ref_tip(&ctx.disk, tmp_ref);
+    let fork_tip = git_ops::branch_tip(&ctx.disk, &ctx.repo.default_branch);
+    let finish = |msg: String| {
+        let _ = git_ops::delete_ref(&ctx.disk, tmp_ref);
+        reply(msg)
+    };
+    let Some(up_tip) = up_tip else {
+        return finish(i18n::t(&lang, "repo.sync.done_uptodate"));
+    };
+    if fork_tip.as_deref() == Some(up_tip.as_str()) {
+        return finish(i18n::t(&lang, "repo.sync.done_uptodate"));
+    }
+    let dst_ref = format!("refs/heads/{}", ctx.repo.default_branch);
+    let zero = "0000000000000000000000000000000000000000";
+    // The fork already contains the upstream tip (it is ahead):
+    // nothing to take in.
+    if let Some(ft) = &fork_tip {
+        if git_ops::merge_base(&ctx.disk, ft, &up_tip).as_deref()
+            == Some(up_tip.as_str())
+        {
+            return finish(i18n::t(&lang, "repo.sync.done_uptodate"));
+        }
+    }
+    let behind = match &fork_tip {
+        None => true,
+        Some(ft) => {
+            git_ops::merge_base(&ctx.disk, ft, &up_tip).as_deref()
+                == Some(ft.as_str())
+        }
+    };
+    if behind {
+        let old = fork_tip.as_deref().unwrap_or(zero);
+        return match git_ops::update_ref(&ctx.disk, &dst_ref, &up_tip, old) {
+            Ok(()) => finish(i18n::t(&lang, "repo.sync.done_ff")),
+            Err(_) => finish(i18n::t(&lang, "repo.sync.conflict")),
+        };
+    }
+    let fork_tip = fork_tip.unwrap_or_default();
+    let tree = match git_ops::merge_tree(&ctx.disk, &fork_tip, &up_tip) {
+        Ok(git_ops::MergeTree::Clean(t)) => t,
+        _ => return finish(i18n::t(&lang, "repo.sync.conflict")),
+    };
+    let author = if ctx.user.display_name.trim().is_empty() {
+        ctx.user.login.clone()
+    } else {
+        ctx.user.display_name.clone()
+    };
+    let email = format!("{}@okuninushi.local", ctx.user.login);
+    let message = format!(
+        "Sync upstream {}/{} into {}\n",
+        src_key, source.name, ctx.repo.default_branch
+    );
+    let merged = git_ops::commit_tree(
+        &ctx.disk,
+        &tree,
+        &[fork_tip.clone(), up_tip],
+        &message,
+        &author,
+        &email,
+    )
+    .and_then(|new_commit| {
+        git_ops::update_ref(&ctx.disk, &dst_ref, &new_commit, &fork_tip)
+    });
+    match merged {
+        Ok(()) => finish(i18n::t(&lang, "repo.sync.done_merged")),
+        Err(_) => finish(i18n::t(&lang, "repo.sync.conflict")),
+    }
+}
+
+/// History rescan: re-scan every commit reachable from the
+/// repository's ref tips and link them to issues, from the button
+/// on the repository management page (`repo_delete_page`, project
+/// admins only — this handler re-checks). The actor is the user
+/// who clicked; notifications go through the normal server path
+/// (state is passed to the shared scan). Without the
+/// `apply_effects` checkbox only links are created; with it,
+/// closing transitions and `@time` entries are applied as well
+/// (time entries only for newly created links — a rescan never
+/// double-records time). The result page shows the counts.
+pub async fn repo_rescan_refs_submit(state: AppState, req: Request) -> Response {
+    let key = req.param("key").unwrap_or_default().to_string();
+    let name = req.param("repo").unwrap_or_default().to_string();
+    let ctx = match load_repo(&state, &req, &key, &name) {
+        Ok(c) => c,
+        Err(r) => return r,
+    };
+    if ctx.role != "admin" {
+        return forbidden();
+    }
+    let form = req.form();
+    if !futsunushi::csrf_valid(&req.headers, &field(&form, "csrf_token")) {
+        return forbidden();
+    }
+    let apply_effects = form.contains_key("apply_effects");
+    let inclusions: Vec<String> = git_ops::ref_tips(&ctx.disk)
+        .into_iter()
+        .map(|(_, sha)| sha)
+        .collect();
+    let commits = git_ops::log_commits_detailed_all(&ctx.disk, &inclusions, &[]);
+    let report = {
+        let conn = state.db.lock().unwrap();
+        crate::git_http::link_scanned_commits(
+            &conn,
+            Some(&state),
+            ctx.project.id,
+            ctx.repo.id,
+            &ctx.user,
+            &commits,
+            apply_effects,
+        )
+    };
+    // Result page: same composition as the management page
+    // (crumbs + repo header + project sidebar), counts + back link.
+    let csrf = futsunushi::csrf_token(&req.headers);
+    let lang = &ctx.user.locale;
+    let crumbs = repo_crumbs(
+        &ctx,
+        vec![(
+            i18n::t(lang, "repo.rescan.title"),
+            format!("/{}/{}/delete", ctx.project.key, ctx.repo.name),
+        )],
+    );
+    let tree_action = format!(
+        "/{}/{}/tree",
+        esc(&ctx.project.key),
+        esc(&ctx.repo.name)
+    );
+    let sidebar = project_sidebar(&state, &ctx.user.locale, &ctx.project, &ctx.role, "repos");
+    let clones = clone_urls(&state, &req, &key, &name);
+    let count_line = |key: &str, n: usize| {
+        let n = n.to_string();
+        format!("<li>{}</li>", esc(&i18n::tf(lang, key, &[("count", &n)])))
+    };
+    let body = format!(
+        "{}{}<section><h2>{}</h2><ul>{}{}{}{}{}{}</ul><p>{}</p>\
+         <p><a href=\"/{}/{}/delete\">{}</a></p></section>",
+        crumbs,
+        repo_header(
+            &ctx,
+            &ctx.repo.default_branch,
+            &tree_action,
+            None,
+            "delete",
+            &clones
+        ),
+        i18n::t(lang, "repo.rescan.title"),
+        count_line("repo.rescan.result.scanned", report.scanned_commits),
+        count_line("repo.rescan.result.links", report.links_added),
+        count_line(
+            "repo.rescan.result.transitions_applied",
+            report.transitions_applied
+        ),
+        count_line(
+            "repo.rescan.result.transitions_skipped",
+            report.transitions_skipped
+        ),
+        count_line(
+            "repo.rescan.result.time_recorded",
+            report.time_entries_recorded
+        ),
+        count_line("repo.rescan.result.time_skipped", report.time_entries_skipped),
+        i18n::t(lang, "repo.rescan.note"),
+        esc(&ctx.project.key),
+        esc(&ctx.repo.name),
+        i18n::t(lang, "repo.rescan.back")
+    );
+    let title = i18n::t(lang, "repo.rescan.title");
+    page_project(&title, Some(&ctx.user), &csrf, &body, sidebar)
 }
 
 #[cfg(test)]

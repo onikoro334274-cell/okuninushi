@@ -1956,11 +1956,11 @@ fn render_issue_detail(
     let mut commits_html = String::new();
     if !links.is_empty() {
         commits_html.push_str(&format!("<h2>{}</h2><ul>", i18n::t(lang, "issue.commits")));
-        for (repo_name, hash) in &links {
+        for (repo_project_key, repo_name, hash) in &links {
             let short: String = hash.chars().take(8).collect();
             commits_html.push_str(&format!(
                 "<li><a href=\"/{}/{}/commit/{}\"><code>{}</code></a>（{}）</li>",
-                esc(&ctx.project.key),
+                esc(repo_project_key),
                 esc(repo_name),
                 esc(hash),
                 esc(&short),
@@ -1972,10 +1972,10 @@ fn render_issue_detail(
     let mut pulls_html = String::new();
     if !pr_links.is_empty() {
         pulls_html.push_str(&format!("<h2>{}</h2><ul>", i18n::t(lang, "issue.pulls")));
-        for (repo_name, pr_number, pr_title, pr_status) in &pr_links {
+        for (repo_project_key, repo_name, pr_number, pr_title, pr_status) in &pr_links {
             pulls_html.push_str(&format!(
                 "<li><a href=\"/{}/{}/pulls/{}\">{} #{}: {}</a>（{}）</li>",
-                esc(&ctx.project.key),
+                esc(repo_project_key),
                 esc(repo_name),
                 pr_number,
                 esc(repo_name),
@@ -2006,6 +2006,19 @@ fn render_issue_detail(
         if let Some(comment) = &j.comment {
             if !comment.trim().is_empty() {
                 journal_html.push_str(&markdown::render_markdown_linked(comment, &lctx));
+                if j.user_id == ctx.user.id || ctx.role == "admin" {
+                    journal_html.push_str(&format!(
+                        "<a href=\"/{key}/issues/{num}/comments/{jid}/edit\">{edit}</a> \
+                         <form method=\"post\" action=\"/{key}/issues/{num}/comments/{jid}/delete\" class=\"inline-form\">{csrf}\
+                         <button type=\"submit\">{delete}</button></form>",
+                        key = esc(&ctx.project.key),
+                        num = issue.number,
+                        jid = j.id,
+                        csrf = csrf_field(&ctx.csrf),
+                        edit = i18n::t(lang, "issue.note.edit"),
+                        delete = i18n::t(lang, "issue.note.delete")
+                    ));
+                }
             }
         }
         journal_html.push_str("</div>");
@@ -2593,6 +2606,10 @@ pub(crate) struct QuickOutcome {
     pub spent_entry: Option<i64>,
     /// How many command lines executed.
     pub executed: usize,
+    /// The remaining text duplicates a note the same author posted
+    /// on this issue moments ago (double-submit guard): no side
+    /// effects were applied at all.
+    pub duplicate: bool,
 }
 
 /// "1.5h" / "2h" / "30m" / "1h30m" / "1.5" (bare = hours) -> hours,
@@ -2786,6 +2803,26 @@ pub(crate) fn apply_comment_with_quick_actions(
     }
 
     let remaining = remaining_lines.join("\n").trim().to_string();
+    // Double-submit guard: the same author posting the identical
+    // remaining text on this issue within 10 seconds is the same
+    // submission sent twice (retried request, double click), not a
+    // new note. Bail out before any side effect — no issue update,
+    // no time entry, no journal row.
+    if !remaining.is_empty()
+        && db::find_recent_duplicate_note(conn, issue.id, user_id, &remaining, 10)
+            .map(|found| found.is_some())
+            .unwrap_or(false)
+    {
+        return QuickOutcome {
+            journal_id: 0,
+            remaining,
+            changed: false,
+            changes_text: String::new(),
+            spent_entry: None,
+            executed: 0,
+            duplicate: true,
+        };
+    }
     let changed = work.status_id != issue.status_id
         || work.assignee_id != issue.assignee_id
         || work.due_date != issue.due_date;
@@ -2825,6 +2862,7 @@ pub(crate) fn apply_comment_with_quick_actions(
         changes_text,
         spent_entry,
         executed,
+        duplicate: false,
     }
 }
 
@@ -2902,6 +2940,10 @@ pub async fn add_comment_submit(state: AppState, req: Request) -> Response {
             &today_local(),
         )
     };
+    if outcome.duplicate {
+        let msg = i18n::t(&ctx.user.locale, "issue.error.comment_duplicate");
+        return err_page(&ctx.user, &ctx.csrf, 409, &msg);
+    }
     emit_quick_events(&ctx, &issue, &outcome);
     // Notifications: mentions in the remaining comment
     // text, plus any assignment/status change the quick actions
@@ -3043,6 +3085,30 @@ fn load_time_entry(
 /// The owner may manage their own entries; project admins may manage all.
 fn can_manage_entry(ctx: &Ctx, entry: &db::TimeEntry) -> bool {
     entry.user_id == ctx.user.id || ctx.role == "admin"
+}
+
+fn load_journal(
+    state: &AppState,
+    _ctx: &Ctx,
+    req: &Request,
+    issue: &Issue,
+) -> Result<db::Journal, Response> {
+    let comment_id: i64 = req
+        .param("comment_id")
+        .unwrap_or("")
+        .parse()
+        .map_err(|_| web::not_found())?;
+    let conn = state.db.lock().unwrap();
+    db::journal_by_id(&conn, comment_id)
+        .ok()
+        .flatten()
+        .filter(|j| j.issue_id == issue.id)
+        .ok_or_else(web::not_found)
+}
+
+/// The owner may manage their own notes; project admins may manage all.
+fn can_manage_journal(ctx: &Ctx, journal: &db::Journal) -> bool {
+    journal.user_id == ctx.user.id || ctx.role == "admin"
 }
 
 fn activity_options(activities: &[String], current: &str) -> String {
@@ -3300,6 +3366,194 @@ pub async fn delete_time_entry_submit(state: AppState, req: Request) -> Response
     {
         let conn = state.db.lock().unwrap();
         let _ = db::delete_time_entry(&conn, entry.id);
+    }
+    web::redirect(&format!("/{}/issues/{}", ctx.project.key, issue.number))
+}
+
+/// Whether a journal still carries a note body (false once the
+/// note has been tombstoned by a deletion).
+fn journal_has_note(journal: &db::Journal) -> bool {
+    journal
+        .comment
+        .as_deref()
+        .map(|c| !c.trim().is_empty())
+        .unwrap_or(false)
+}
+
+/// The details line recorded when a note is tombstoned, rendered in
+/// the acting user's locale: who deleted the note, whose note it
+/// was, and when (ISO 8601 UTC, the same rendering the API uses).
+fn note_deleted_record(conn: &db::Connection, ctx: &Ctx, journal: &db::Journal) -> String {
+    let author = db::user_by_id(conn, journal.user_id)
+        .ok()
+        .flatten()
+        .map(|u| u.login)
+        .unwrap_or_default();
+    i18n::tf(
+        &ctx.user.locale,
+        "issue.note.deleted_record",
+        &[
+            ("deleter", &ctx.user.login),
+            ("author", &author),
+            ("at", &crate::web::fmt_iso(db::now_unix())),
+        ],
+    )
+}
+
+pub async fn edit_issue_comment_page(state: AppState, req: Request) -> Response {
+    let ctx = match load(&state, &req) {
+        Ok(c) => c,
+        Err(r) => return r,
+    };
+    let issue = match load_issue(&state, &ctx, &req) {
+        Ok(i) => i,
+        Err(r) => return r,
+    };
+    let journal = match load_journal(&state, &ctx, &req, &issue) {
+        Ok(j) => j,
+        Err(r) => return r,
+    };
+    if !can_manage_journal(&ctx, &journal) {
+        return web::forbidden();
+    }
+    if !journal_has_note(&journal) {
+        let msg = i18n::t(&ctx.user.locale, "issue.error.note_deleted");
+        return err_page(&ctx.user, &ctx.csrf, 400, &msg);
+    }
+    let current = journal.comment.clone().unwrap_or_default();
+    render_note_edit(&state, &ctx, &issue, journal.id, &current, &[], 200)
+}
+
+/// The note edit form, shared by the fresh page and the validation
+/// failure re-render (submitted value restored, errors listed).
+fn render_note_edit(
+    state: &AppState,
+    ctx: &Ctx,
+    issue: &Issue,
+    journal_id: i64,
+    value: &str,
+    errors: &[FormError],
+    status: u16,
+) -> Response {
+    let lang = &ctx.user.locale;
+    let crumbs = crate::web::project_crumbs(
+        lang,
+        &ctx.project,
+        vec![
+            (
+                i18n::t(lang, "issue_list.title"),
+                format!("/{}/issues", ctx.project.key),
+            ),
+            (
+                format!("#{}", issue.number),
+                format!("/{}/issues/{}", ctx.project.key, issue.number),
+            ),
+            (
+                i18n::t(lang, "note_edit.page_title"),
+                format!(
+                    "/{}/issues/{}/comments/{}/edit",
+                    ctx.project.key, issue.number, journal_id
+                ),
+            ),
+        ],
+    );
+    let sidebar = crate::web::project_sidebar(state, lang, &ctx.project, &ctx.role, "issues");
+    let body = format!(
+        "{crumbs}<h1>{heading}</h1>{summary}\
+         <form method=\"post\" action=\"/{key}/issues/{num}/comments/{jid}/update\">{csrf}\
+         <p><label>{comment_label}<br><textarea id=\"field-comment\" name=\"comment\" rows=\"8\" cols=\"70\">{value}</textarea></label>{comment_err}</p>\
+         <p><button type=\"submit\" class=\"btn-primary\">{update_label}</button></p></form>",
+        heading = i18n::tf(
+            lang,
+            "note_edit.title",
+            &[("number", &issue.number.to_string())]
+        ),
+        summary = error_summary(lang, errors),
+        key = esc(&ctx.project.key),
+        num = issue.number,
+        jid = journal_id,
+        csrf = csrf_field(&ctx.csrf),
+        comment_label = i18n::t(lang, "common.comment"),
+        value = esc(value),
+        comment_err = field_error(errors, "comment"),
+        update_label = i18n::t(lang, "common.update"),
+        crumbs = crumbs,
+    );
+    let title = i18n::t(lang, "note_edit.page_title");
+    let mut resp = web::page_project(&title, Some(&ctx.user), &ctx.csrf, &body, sidebar);
+    resp.status = status;
+    resp
+}
+
+pub async fn edit_issue_comment_submit(state: AppState, req: Request) -> Response {
+    let ctx = match load(&state, &req) {
+        Ok(c) => c,
+        Err(r) => return r,
+    };
+    let form = req.form();
+    if !futsunushi::csrf_valid(&req.headers, &field(&form, "csrf_token")) {
+        return web::forbidden();
+    }
+    let issue = match load_issue(&state, &ctx, &req) {
+        Ok(i) => i,
+        Err(r) => return r,
+    };
+    let journal = match load_journal(&state, &ctx, &req, &issue) {
+        Ok(j) => j,
+        Err(r) => return r,
+    };
+    if !can_manage_journal(&ctx, &journal) {
+        return web::forbidden();
+    }
+    if !journal_has_note(&journal) {
+        let msg = i18n::t(&ctx.user.locale, "issue.error.note_deleted");
+        return err_page(&ctx.user, &ctx.csrf, 400, &msg);
+    }
+    let text = field(&form, "comment");
+    let text = text.trim();
+    if text.is_empty() {
+        let errors = vec![FormError::field(
+            "comment",
+            i18n::t(&ctx.user.locale, "issue.error.comment_required"),
+        )];
+        return render_note_edit(&state, &ctx, &issue, journal.id, "", &errors, 400);
+    }
+    {
+        let conn = state.db.lock().unwrap();
+        let _ = db::update_journal_note(&conn, journal.id, text);
+    }
+    web::redirect(&format!("/{}/issues/{}", ctx.project.key, issue.number))
+}
+
+pub async fn delete_issue_comment_submit(state: AppState, req: Request) -> Response {
+    let ctx = match load(&state, &req) {
+        Ok(c) => c,
+        Err(r) => return r,
+    };
+    let form = req.form();
+    if !futsunushi::csrf_valid(&req.headers, &field(&form, "csrf_token")) {
+        return web::forbidden();
+    }
+    let issue = match load_issue(&state, &ctx, &req) {
+        Ok(i) => i,
+        Err(r) => return r,
+    };
+    let journal = match load_journal(&state, &ctx, &req, &issue) {
+        Ok(j) => j,
+        Err(r) => return r,
+    };
+    if !can_manage_journal(&ctx, &journal) {
+        return web::forbidden();
+    }
+    let deleted = {
+        let conn = state.db.lock().unwrap();
+        let record = note_deleted_record(&conn, &ctx, &journal);
+        db::delete_journal_note(&conn, &journal, &record).unwrap_or(false)
+    };
+    if !deleted {
+        // Already a tombstone: there is no note left to delete.
+        let msg = i18n::t(&ctx.user.locale, "issue.error.note_deleted");
+        return err_page(&ctx.user, &ctx.csrf, 400, &msg);
     }
     web::redirect(&format!("/{}/issues/{}", ctx.project.key, issue.number))
 }

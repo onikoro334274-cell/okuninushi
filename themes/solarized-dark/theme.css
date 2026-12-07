@@ -1,0 +1,132 @@
+/* Okuninushi sample theme: "solarized-dark" — the Solarized Dark
+   palette (by Ethan Schoonover) applied to the built-in
+   GitLab-style design.
+ *
+ * A theme is a folder under the themes directory containing
+ * exactly this file name (theme.css), plus an optional theme.yml
+ * manifest (display name/description for the admin page — see the
+ * one next to this file). When the site admin selects the theme on
+ * /admin/theme, this stylesheet is linked after /assets/app.css on
+ * every page, so the rules below override the built-in design by
+ * cascade.
+ *
+ * Only official Solarized values are used (translucent washes are
+ * the same colors at reduced alpha):
+ *   base03 #002b36  page background
+ *   base02 #073642  surfaces: panels, cards, the header band
+ *   base01 #586e75  strong borders, faintest text
+ *   base00 #657b83  muted text
+ *   base0  #839496  body text
+ *   base1  #93a1a1  emphasized text
+ *   yellow #b58900  warnings, running/draft/priority-3 badges
+ *   orange #cb4b16  kanban drag-over wash (accent family)
+ *   red    #dc322f  errors, failed/priority-4 badges
+ *   violet #6c71c4  open/AI badges
+ *   blue   #268bd2  accent and brand: links, primary buttons
+ *   cyan   #2aa198  primary-button hover
+ *   green  #859900  success: notices, passed badges, diff additions
+ *
+ * Most of the built-in design is driven by the CSS variables in
+ * app.css, so redefining them on :root recolors the bulk of the UI;
+ * the remaining rules below restyle the components whose colors are
+ * not variable-driven (code blocks, diff rows, kanban cards, the
+ * repository clone panel, ...). The header band and the global
+ * menu need no rules of their own: their white text sits on
+ * var(--header-bg), which the variables above already darken.
+ * Message boxes (p.err, .notice, ...) keep app.css's border width
+ * and style; setting only border-color below is enough, because
+ * this sheet loads later at equal specificity.
+ */
+
+:root{
+  --ink:#93a1a1;
+  --text:#839496;
+  --muted:#657b83;
+  --faint:#586e75;
+  --border:rgba(88,110,117,.40);
+  --border-strong:#586e75;
+  --surface:#073642;
+  --hover:rgba(147,161,161,.14);
+  --accent:#268bd2;
+  --accent-dark:#2aa198;
+  --brand:#268bd2;
+  --header-bg:#073642;
+  --red:#dc322f;
+  --green:#859900;
+}
+
+body{background:#002b36}
+a:hover{text-decoration-color:var(--accent)}
+
+/* code and preformatted text */
+code{background:#073642}
+pre{border-color:var(--border)}
+mark{background:#b58900;color:#002b36}
+
+/* header / sidebar */
+.sidebar{background:#073642}
+.sidebar nav a:hover{background:var(--hover)}
+
+/* tables */
+table tr:hover td{background:rgba(147,161,161,.07)}
+
+/* forms */
+button,input[type="submit"]{background:#073642}
+button:hover,input[type="submit"]:hover{background:var(--hover)}
+button:disabled:hover,input[type="submit"]:disabled:hover{background:#073642}
+input,select,textarea{background:#002b36}
+input:focus,select:focus,textarea:focus{box-shadow:0 0 0 3px rgba(38,139,210,.30)}
+.btn-primary{background:#268bd2;border-color:#268bd2;color:#fff}
+.btn-primary:hover{background:#2aa198;border-color:#2aa198}
+.btn-danger{border-color:rgba(220,50,47,.55)}
+.btn-danger:hover{background:rgba(220,50,47,.14)}
+
+/* messages */
+p.err{background:rgba(220,50,47,.13);border-color:rgba(220,50,47,.5)}
+.error-summary{background:rgba(220,50,47,.13);border-color:rgba(220,50,47,.5)}
+.notice{background:rgba(133,153,0,.13);border-color:rgba(133,153,0,.5)}
+.danger-zone{background:rgba(220,50,47,.08);border-color:rgba(220,50,47,.5)}
+
+/* badges */
+.badge.st-open{background:rgba(108,113,196,.20);color:#6c71c4;border-color:rgba(108,113,196,.55)}
+.badge.st-closed{background:#073642;color:#657b83;border-color:rgba(88,110,117,.55)}
+.badge.ci-success{background:rgba(133,153,0,.16);color:#859900;border-color:rgba(133,153,0,.5)}
+.badge.ci-failed{background:rgba(220,50,47,.14);color:#dc322f;border-color:rgba(220,50,47,.5)}
+.badge.ci-running{background:rgba(181,137,0,.16);color:#b58900;border-color:rgba(181,137,0,.5)}
+.badge.ci-pending{background:#073642;color:#657b83}
+.badge.ci-muted{background:#073642;color:#657b83;border-color:rgba(88,110,117,.55)}
+.badge.draft{background:rgba(181,137,0,.16);color:#b58900;border-color:rgba(181,137,0,.5)}
+.badge.ai{background:rgba(108,113,196,.20);color:#6c71c4;border-color:rgba(108,113,196,.55)}
+.badge.pri-4{background:rgba(220,50,47,.14);color:#dc322f;border-color:rgba(220,50,47,.5)}
+.badge.pri-3{background:rgba(181,137,0,.16);color:#b58900;border-color:rgba(181,137,0,.5)}
+.badge.pri-1{background:#073642;color:#657b83}
+
+/* kanban */
+.kb-card{background:#002b36;box-shadow:0 1px 2px rgba(0,0,0,.4)}
+.kb-col.kb-over{background:rgba(203,75,22,.18)}
+.kb-col.kb-warn{background:rgba(220,50,47,.13)}
+
+/* gantt */
+.gt-row{border-top-color:rgba(88,110,117,.35)}
+.gt-label{border-right-color:var(--border)}
+.gt-month{border-left-color:#586e75}
+.gt-bar{background:rgba(38,139,210,.28);border-color:#268bd2}
+.gt-bar.gt-parent{background:#586e75;border-color:#657b83}
+.gt-bar.gt-parent .gt-fill{background:#93a1a1}
+.gt-bar.gt-closed{background:#073642;border-color:#586e75}
+.gt-bar.gt-closed .gt-fill{background:#657b83}
+
+/* pull requests / diffs */
+table.diff tr.add{background:rgba(133,153,0,.15)}
+table.diff tr.del{background:rgba(220,50,47,.14)}
+table.diff tr.pr-lc td{background:rgba(181,137,0,.14)}
+.pr-badge{background:#073642}
+
+/* list zebra, empty states, clone panel */
+table.list tr:nth-child(even) td{background:rgba(147,161,161,.05)}
+table.list tr:hover td{background:rgba(147,161,161,.09)}
+.blankslate{background:#073642}
+.auth-card{background:#073642;box-shadow:0 12px 24px rgba(0,0,0,.45)}
+.warn{background:rgba(181,137,0,.14);border-color:rgba(181,137,0,.5);color:#b58900}
+.journal{border-left-color:var(--border)}
+.clone-panel{background:#073642;box-shadow:0 12px 32px rgba(0,0,0,.5)}

@@ -129,7 +129,40 @@ IDでチケットを1件取得します（ノート・工数の要約を含み�
 ### POST /api/v1/issues/:id/comments
 
 ノート（コメント）を追加します。本文キーは `body`（別名 `comment`
-も可）。空の本文は `400 body is required`。
+も可）。空の本文は `400 body is required`。二重送信ガードがあり、
+同じ作者が同じチケットに同一の本文（クイックアクションを取り除
+いた残り）を10秒以内に再投稿すると、副作用を一切起こさず
+`409 duplicate comment` を返します。
+
+### PATCH /api/v1/issues/:id/comments/:comment_id
+
+ノート（コメント）の本文を編集します。本文キーは POST と同じ
+`body`（別名 `comment` も可）で、空白のみ・欠落は
+`400 body is required`。編集できるのはノートの作者本人、プロジェ
+クトの `admin` ロールのメンバー、サイト管理者のみです。変更され
+るのは本文だけで、変更詳細（`details`）と作成時刻は変わりません。
+成功時は `200` で対象ジャーナルの JSON を返します（`comment` に
+新しい本文が入ります）。すでに削除されたノート（墓標）の編集は
+`400 comment already deleted`。プロジェクトのメンバーだが権限の
+ない場合は `403`、プロジェクトのメンバーでない場合、存在しない
+`comment_id` の場合、コメントがそのチケットに属さない場合は
+`404` になります。
+
+### DELETE /api/v1/issues/:id/comments/:comment_id
+
+ノート（コメント）を削除します。削除できるのはノートの作者本人、
+プロジェクトの `admin` ロールのメンバー、サイト管理者のみです。
+削除は墓標化です：ジャーナルの行は常に行として残り、本文
+（`comment`）を `null` にしたうえで、変更詳細（`details`）の末尾
+に削除の記録（削除した人・元の作者・削除時刻）を1行追加します。
+成功時は `200` で削除後のジャーナルの JSON を返します（`id`、
+`issue_id`、`user`、`user_id`、`comment`、`details`、
+`created_at`、`created_at_iso`、`deleted`）。`comment` は `null`、
+`deleted` は `true` です。すでに削除されたノートへの再削除は
+`400 comment already deleted`。プロジェクトのメンバーだが権限の
+ない場合は `403`、プロジェクトのメンバーでない場合、存在しない
+`comment_id` の場合、コメントがそのチケットに属さない場合は
+`404` になります。削除に伴う通知は送りません。
 
 ### GET /api/v1/issues/:id/time_entries
 

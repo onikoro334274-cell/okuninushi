@@ -1,6 +1,6 @@
 name: Linear Dark
 id: linear-dark
-version: "1.0"
+version: "1.1"
 author: Okuninushi
 description: A dense dark sample theme in the style of Linear — near-black surfaces, indigo accent.
 css: theme.css

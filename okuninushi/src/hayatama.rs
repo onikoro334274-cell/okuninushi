@@ -259,7 +259,7 @@ pub fn on_pr_changed(state: &AppState, pr: &PullRequest, actor_id: i64) {
         }
     };
     let disk = state.config.repos_dir.join(&repo.disk_path);
-    let Some(sha) = git_ops::branch_tip(&disk, &pr.source_branch) else {
+    let Some(sha) = crate::pulls_web::pr_source_tip(state, pr, &disk) else {
         return;
     };
     create_pipeline_for_event(
@@ -714,7 +714,17 @@ pub fn on_pipeline_finished(state: &AppState, pipeline: &CiPipeline) {
             if db::auto_merge_arm(&conn, pr.id).ok().flatten().is_none() {
                 continue;
             }
-            if git_ops::branch_tip(&disk, &pr.source_branch).as_deref() == Some(pipeline.sha.as_str()) {
+            // Cross-repository PRs compare against the head
+            // materialized in this repository (no fetch here —
+            // the merge attempt refreshes before deciding).
+            let tip = match db::pr_head_repo_id(&conn, pr.id) {
+                Ok(Some(_)) => git_ops::ref_tip(
+                    &disk,
+                    &format!("refs/pull-heads/{}", pr.id),
+                ),
+                _ => git_ops::branch_tip(&disk, &pr.source_branch),
+            };
+            if tip.as_deref() == Some(pipeline.sha.as_str()) {
                 ids.push(pr.id);
             }
         }

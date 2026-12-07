@@ -285,7 +285,27 @@ pub fn ssh_shell(state: &AppState, login: &str) -> i32 {
         }
         let repo = match db::repo_by_name(&conn, project.id, &repo_name) {
             Ok(Some(r)) => r,
-            _ => return deny(&format!("unknown repository: {repo_name}")),
+            _ => {
+                // SSH cannot redirect, but when
+                // the repository moved and the caller belongs to
+                // the destination project, say where it went
+                // instead of a bare "unknown".
+                if let Ok(Some(dest_key)) =
+                    db::repo_redirect_target(&conn, &project_key, &repo_name)
+                {
+                    if let Ok(Some(dest)) = db::project_by_key(&conn, &dest_key) {
+                        if matches!(
+                            db::member_role(&conn, dest.id, &user),
+                            Ok(Some(_))
+                        ) {
+                            return deny(&format!(
+                                "repository moved: use /{dest_key}/{repo_name}.git"
+                            ));
+                        }
+                    }
+                }
+                return deny(&format!("unknown repository: {repo_name}"));
+            }
         };
         (user, project, repo)
     };

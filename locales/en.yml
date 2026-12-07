@@ -106,6 +106,7 @@ project.issue_counts: {total} total · {open} open
 project.issues: Issues
 project.login_id: Login ID
 project.member_add: Add member
+project.member_none: No users available to add (every registered user is already a member)
 project.members: Members
 project.repo_create: Create repository
 project.repo_name: Repository name
@@ -124,6 +125,17 @@ project_new.title: New project
 
 # ---- Repository ----
 blob.binary: (binary file — cannot be displayed)
+blob.raw: Raw
+blob.download: Download
+blob.copy: Copy file content
+blob.blame: Blame
+blob.back_to_file: Back to file
+time.ago.now: just now
+time.ago.minutes: "{count} min ago"
+time.ago.hours: "{count} hours ago"
+time.ago.days: "{count} days ago"
+time.ago.months: "{count} months ago"
+time.ago.years: "{count} years ago"
 blob.meta: "{lines} lines · {bytes} bytes"
 blob.comment.add: Comment on this line
 blob.comment.submit: Comment
@@ -168,6 +180,13 @@ tokens.error.name_required: Enter a name.
 
 # ---- Settings ----
 settings.language: Language
+settings.nav_label: Settings sections
+settings.nav.general: General
+settings.nav.repos: Repositories
+settings.nav.members: Members
+settings.nav.templates: Templates
+settings.nav.ci: CI/CD
+settings.nav.integrations: Integrations
 settings.language.ja: Japanese
 settings.save: Save
 settings.title: Settings
@@ -220,6 +239,9 @@ issue.meta.spent_hours: Spent hours
 issue.meta.updated: Updated
 issue.no_description: (no description)
 issue.no_history: No history yet.
+issue.note.delete: Delete note
+issue.note.deleted_record: "Note deleted: {deleter} deleted {author}'s note ({at})"
+issue.note.edit: Edit note
 issue.parent_label: Parent issue
 issue.spent_with_est: {spent} h ({diff} h vs. estimate of {est} h)
 issue.time.none: No time entries yet.
@@ -229,6 +251,8 @@ issue_new.title: New issue
 # ---- Issue errors ----
 issue.error.assignee_invalid: Invalid assignee.
 issue.error.assignee_not_member: The assignee must be a project member.
+issue.error.comment_duplicate: The same note was just posted (double-submit protection). Please wait a moment before posting again.
+issue.error.note_deleted: The note has already been deleted.
 issue.error.comment_required: Please enter a comment.
 issue.error.create_failed: Failed to create the issue.
 issue.error.date_format: "Invalid date format: {value}"
@@ -305,6 +329,8 @@ time.submit: Log time
 time.total: Total
 time_edit.page_title: Edit time entry
 time_edit.title: Edit time entry (#{number})
+note_edit.page_title: Edit note
+note_edit.title: Edit note (#{number})
 
 # ---- Wiki ----
 wiki.attachments: Attachments
@@ -558,6 +584,46 @@ repo.delete.title: Delete repository
 repo.delete.warning: "This deletes the repository '{name}': the on-disk bare repository, its pull requests and comments, and its commit links. This cannot be undone."
 repo.delete.confirm_label: "Type the repository name '{name}' to confirm"
 repo.delete.submit: Delete repository
+repo.rescan.title: Rescan history
+repo.rescan.note: "Scans the repository's whole history (every commit reachable from any ref tip) and rebuilds the issue links from Refs / Closes references in commit messages. By default only links are created: closing transitions and @time entries are counted as skipped, not applied. Time entries are recorded only for newly created links, so a rescan never records time twice."
+repo.rescan.apply_effects: Also apply closing transitions and @time entries
+repo.rescan.submit: Rescan
+repo.rescan.result.scanned: "Commits scanned: {count}"
+repo.rescan.result.links: "Links added: {count}"
+repo.rescan.result.transitions_applied: "Closing transitions applied: {count}"
+repo.rescan.result.transitions_skipped: "Closing transitions skipped: {count}"
+repo.rescan.result.time_recorded: "Time entries recorded: {count}"
+repo.rescan.result.time_skipped: "Time entries skipped: {count}"
+repo.rescan.back: Back to repository management
+repo.moved_title: This repository has moved
+repo.moved_body: This repository was moved to another project. Its new home is:
+repo.fork: Fork
+repo.fork.title: Fork this repository
+repo.fork.note: A fork copies this repository into the project you choose. The fork is a normal repository there (push, pull requests and CI all work). After forking the two evolve independently; changes travel back as pull requests.
+repo.fork.dest_project: Destination project
+repo.fork.name: Repository name
+repo.fork.submit: Create fork
+repo.fork.none: There is no project you can write to, so there is nowhere to fork to.
+repo.fork.error.name_taken: That project already has a repository with this name.
+repo.forked_from: forked from
+repo.forks: Forks
+repo.forks.count: "{count} forks"
+repo.forks.empty: No forks yet.
+repo.sync: Sync with upstream
+repo.sync.title: Sync with upstream
+repo.sync.note: Brings in the latest default branch of the repository this one was forked from. If the fork is simply behind, it fast-forwards; if it has diverged, a merge commit is created. On conflict nothing is changed.
+repo.sync.submit: Sync now
+repo.sync.done_ff: Synced (fast-forward).
+repo.sync.done_merged: Synced with a merge commit.
+repo.sync.done_uptodate: Already up to date; nothing changed.
+repo.sync.conflict: Sync failed with a conflict. Merge upstream on the fork side to resolve it.
+repo.sync.not_fork: This repository is not a fork.
+pulls.new.head_repo: Head repository
+pulls.new.head_repo_apply: Switch
+pulls.error.head_repo_invalid: That head repository cannot be used (only a repository in the same fork network whose project you can write to).
+pulls.new.head_repo_same: This repository (same-repository pull request)
+pulls.head_from: "from branch of fork {project}/{repo}"
+pulls.cross_badge: Pull request from a fork
 pulls.reviewers: Reviewers
 pulls.reviewers.none: None assigned
 pulls.reviewers.add_label: Add a reviewer
@@ -826,6 +892,10 @@ ci.col.created: Created
 ci.col.duration: Duration
 ci.col.job: Job
 ci.col.exit_code: Exit code
+ci.col.repo: Repository
+ci.col.runner: Runner
+ci.col.started: Started
+ci.col.finished: Finished
 ci.empty: No pipelines yet
 ci.empty_note: Add a .okuninushi-ci.yml at the repository root and push; runs will appear here.
 ci.manual.title: Manual run
@@ -875,6 +945,11 @@ ci.runners.col.projects: Projects
 ci.runners.projects.all: All projects
 ci.runners.projects.save: Save scope
 ci.runners.projects.note: Restricting a runner's projects means it only receives jobs from the selected projects. With nothing selected, every project is in scope.
+ci.runners.projects.filter: Filter projects
+ci.runners.projects.select_all: Select all
+ci.runners.projects.select_none: Clear all
+ci.runners.projects.selected: "{selected} of {total} selected"
+ci.runners.recent_jobs: Recent jobs
 ci.runners.pending_jobs: "Pending jobs (all projects): {count}"
 ci.artifacts.title: Artifacts
 ci.artifacts.col.name: File
@@ -908,6 +983,12 @@ admin.site.smtp.password_set: Set (leave empty to keep)
 admin.site.smtp.password_unset: Not set
 admin.site.smtp.note: While the host is empty, no mail is sent at all. Mail goes only to users who saved an address and opted in on their settings page.
 admin.site.smtp.error.port: Port must be a number between 1 and 65535.
+admin.site.timezone.legend: Display time zone (site default)
+admin.site.timezone.label: Time zone
+admin.site.timezone.current_setting: "Currently in effect: {value} (site setting)"
+admin.site.timezone.current_env: "Currently in effect: {value} (from the OKUNINUSHI_TIMEZONE environment variable)"
+admin.site.timezone.note: The default for users who have no setting of their own (a user's own setting wins). Give a zone name such as Asia/Tokyo or a fixed offset such as +09:00. Saving an empty value removes the site setting and falls back to the environment value.
+admin.site.timezone.error.invalid: That time zone is not valid. Use a zone name such as Asia/Tokyo or an offset such as +09:00.
 admin.maintenance.title: Repository maintenance
 admin.maintenance.note: Runs commit-graph write and a light gc (--auto) for each repository. It also rides along after pushes at a throttled interval (24 hours by default); every run is recorded in the audit log below.
 admin.maintenance.run: Run now

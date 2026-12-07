@@ -109,3 +109,23 @@ table.diff tr.add{background:rgba(76,183,130,.13)}
 table.diff tr.del{background:rgba(235,87,87,.13)}
 table.diff tr.pr-lc td{background:rgba(242,201,76,.10)}
 .pr-badge{background:#191A1B}
+
+/* Catch-up pass: components added to the base design after this
+   theme's first pass, plus surfaces the first pass missed. Plain
+   buttons kept the white app.css background (under near-white
+   --ink text), the repository clone panel stayed a white card,
+   and the error / notice / danger surfaces were never restyled.
+   Colors reuse this theme's own tokens: #191A1B for controls,
+   #0F1011 for panels, and the red / green badge tints and borders
+   above. Message boxes keep app.css's border width and style;
+   setting only border-color is enough at equal specificity. */
+button,input[type="submit"]{background:#191A1B}
+.clone-panel{background:#0F1011;box-shadow:0 12px 32px rgba(0,0,0,.5)}
+.btn-danger{border-color:#6E3434}
+.btn-danger:hover{background:rgba(235,87,87,.14)}
+p.err{background:rgba(235,87,87,.14);border-color:#6E3434}
+.error-summary{background:rgba(235,87,87,.14);border-color:#6E3434}
+.notice{background:rgba(76,183,130,.16);border-color:#2C5B40}
+.danger-zone{background:rgba(235,87,87,.10);border-color:#6E3434}
+mark{background:rgba(242,201,76,.28);color:#F2C94C}
+table tr:hover td{background:rgba(255,255,255,.045)}

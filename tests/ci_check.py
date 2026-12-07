@@ -748,6 +748,24 @@ def main() -> int:
         status, _, body = dev.get("/demo/app/pipelines")
         check("pipeline list page renders for members", status == 200)
 
+        # --- project-level pipeline list + runner visibility (5.41) ----
+        status, _, body = dev.get("/demo/pipelines")
+        check("project pipeline list spans the project's repositories",
+              status == 200 and "/demo/app/pipelines/" in body
+              and "fake-runner" in body,
+              f"status={status}")
+        status, _, body = admin.get("/admin/runners")
+        check("admin runners page shows each runner's recent jobs",
+              status == 200 and 'class="runner-jobs"' in body
+              and "/demo/app/pipelines/" in body,
+              f"status={status}")
+        check("runner scope picker has filter, bulk actions and count",
+              status == 200 and "data-scope-box" in body
+              and "data-scope-filter" in body and "data-scope-all" in body
+              and "data-scope-none" in body and "data-scope-count" in body
+              and "/assets/scope.js" in body,
+              f"status={status}")
+
         # --- the real runner, end to end -------------------------------------
         runner_cfg = {
             "api_base": f"http://127.0.0.1:{port}",

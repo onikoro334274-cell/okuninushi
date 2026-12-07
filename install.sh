@@ -517,7 +517,41 @@ prepare_sources() {
 
 # ------------------------------------------------------------------ generated content
 
+# The machine's own time zone, for the OKUNINUSHI_TIMEZONE seed in
+# the env file: `timedatectl` when available, else the
+# /etc/localtime symlink target. Only a value made of safe
+# characters (letters, digits, '/', '_', '+', '-') is returned;
+# anything else yields an empty string and the line is omitted.
+detect_machine_timezone() {
+    local tz="" target
+    if command -v timedatectl >/dev/null 2>&1; then
+        tz="$(timedatectl show -p Timezone --value 2>/dev/null | head -n 1 | tr -d '[:space:]')"
+    fi
+    if [ -z "$tz" ] && [ -L /etc/localtime ]; then
+        target="$(readlink /etc/localtime 2>/dev/null || echo "")"
+        case "$target" in
+            *zoneinfo/*) tz="${target##*zoneinfo/}" ;;
+        esac
+    fi
+    case "$tz" in
+        ""|*[!A-Za-z0-9/_+-]*) printf '' ;;
+        *) printf '%s' "$tz" ;;
+    esac
+}
+
 gen_env_file() { # $1 = 1 to include the one-time admin bootstrap lines
+    # OKUNINUSHI_TIMEZONE only seeds the site default: the value
+    # already in the existing env file wins (an admin may have
+    # changed it — regenerating the file must not revert it);
+    # otherwise the machine's own zone is detected. At runtime
+    # the site setting on /admin/site overrides this anyway.
+    local tz_value=""
+    if [ -f "$ENV_FILE" ]; then
+        tz_value="$(sed -n 's/^OKUNINUSHI_TIMEZONE=//p' "$ENV_FILE" | head -n 1)"
+    fi
+    case "$tz_value" in
+        ""|*[!A-Za-z0-9/_+-]*) tz_value="$(detect_machine_timezone)" ;;
+    esac
     cat <<EOF
 OKUNINUSHI_BIND=$BIND_HOST:$PORT
 OKUNINUSHI_DATA_DIR=$DATA_DIR_PATH
@@ -527,6 +561,9 @@ OKUNINUSHI_THEMES_DIR=$ROOT/app/themes
 OKUNINUSHI_PLUGINS_DIR=$ROOT/app/plugins
 OKUNINUSHI_ALLOW_REGISTRATION=0
 EOF
+    if [ -n "$tz_value" ]; then
+        printf 'OKUNINUSHI_TIMEZONE=%s\n' "$tz_value"
+    fi
     if [ "$1" = "1" ]; then
         cat <<EOF
 OKUNINUSHI_ADMIN_USER=$ADMIN_USER

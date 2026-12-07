@@ -29,6 +29,26 @@ pub async fn app_css_asset(_state: AppState, _req: Request) -> Response {
     Response::bytes(200, "text/css; charset=utf-8", APP_CSS.as_bytes().to_vec())
 }
 
+/// The application icon (user-supplied, `branding/` in the
+/// source tree), embedded the same way the locale files are:
+/// the 256 px PNG for the header brand and the PNG icon link,
+/// and the multi-size ICO for `/favicon.ico`. Served without
+/// authentication, like the other static assets.
+pub const ICON_PNG: &[u8] = include_bytes!("../../branding/okuninushi-icon-256.png");
+pub const FAVICON_ICO: &[u8] = include_bytes!("../../branding/okuninushi-favicon.ico");
+
+/// GET /assets/icon-256.png — the header brand icon.
+pub async fn icon_asset(_state: AppState, _req: Request) -> Response {
+    Response::bytes(200, "image/png", ICON_PNG.to_vec())
+        .header("cache-control", "public, max-age=86400")
+}
+
+/// GET /favicon.ico — the browser-default icon location.
+pub async fn favicon_asset(_state: AppState, _req: Request) -> Response {
+    Response::bytes(200, "image/x-icon", FAVICON_ICO.to_vec())
+        .header("cache-control", "public, max-age=86400")
+}
+
 /// GET /assets/nav.js — the header navigation toggle script, the
 /// same external-file pattern as kanban.js (the CSP allows no
 /// inline scripts). It carries no secrets and is served without
@@ -42,6 +62,65 @@ pub async fn nav_js_asset(_state: AppState, _req: Request) -> Response {
 pub async fn keys_js_asset(_state: AppState, _req: Request) -> Response {
     Response::bytes(200, "text/javascript; charset=utf-8", KEYS_JS.as_bytes().to_vec())
 }
+
+/// GET /assets/scope.js — the runner project-scope picker on the
+/// admin runners page, same external-file pattern and no-auth
+/// static delivery as nav.js.
+pub async fn scope_js_asset(_state: AppState, _req: Request) -> Response {
+    Response::bytes(200, "text/javascript; charset=utf-8", SCOPE_JS.as_bytes().to_vec())
+}
+
+pub const SCOPE_JS: &str = r##"// Okuninushi runner project-scope picker (admin runners page).
+// Enhances each [data-scope-box]: the filter input hides project
+// labels whose key does not contain the query, select-all /
+// clear-all apply to the labels the filter currently shows, and
+// the count line tracks how many boxes are checked. Without this
+// script the picker is a plain checkbox form and still works.
+(function () {
+  function wire(box) {
+    var filter = box.querySelector('[data-scope-filter]');
+    var count = box.querySelector('[data-scope-count]');
+    var items = Array.prototype.slice.call(
+      box.querySelectorAll('[data-scope-item]'));
+    var boxes = items.map(function (item) {
+      return item.querySelector('input[type="checkbox"]');
+    });
+    function visible(item) { return !item.hidden; }
+    function refreshCount() {
+      if (!count) { return; }
+      var selected = boxes.filter(function (b) { return b.checked; }).length;
+      var template = count.getAttribute('data-template') || '';
+      count.textContent = template
+        .replace('{selected}', String(selected))
+        .replace('{total}', String(boxes.length));
+    }
+    if (filter) {
+      filter.addEventListener('input', function () {
+        var q = filter.value.trim().toLowerCase();
+        items.forEach(function (item) {
+          var key = (item.getAttribute('data-scope-item') || '').toLowerCase();
+          item.hidden = q !== '' && key.indexOf(q) === -1;
+        });
+      });
+    }
+    function setVisible(value) {
+      items.forEach(function (item, i) {
+        if (visible(item)) { boxes[i].checked = value; }
+      });
+      refreshCount();
+    }
+    var all = box.querySelector('[data-scope-all]');
+    var none = box.querySelector('[data-scope-none]');
+    if (all) { all.addEventListener('click', function () { setVisible(true); }); }
+    if (none) { none.addEventListener('click', function () { setVisible(false); }); }
+    boxes.forEach(function (b) {
+      b.addEventListener('change', refreshCount);
+    });
+    refreshCount();
+  }
+  document.querySelectorAll('[data-scope-box]').forEach(wire);
+})();
+"##;
 
 pub const NAV_JS: &str = r##"// Okuninushi global menu toggle.
 // The header hamburger button opens and closes the global menu
@@ -153,8 +232,28 @@ pub const NAV_JS: &str = r##"// Okuninushi global menu toggle.
             copy.textContent = copy.getAttribute('data-copied') || original;
             setTimeout(function () { copy.textContent = original; }, 1600);
           }
+          // Fallback for non-secure contexts (plain http://, where
+          // navigator.clipboard does not exist): copy through a
+          // temporary textarea and execCommand('copy'), which works
+          // on http as long as it runs inside the click handler.
+          // The text is the visible input's value, so what is
+          // copied always matches the URL on display (HTTPS / SSH
+          // tab). When even that fails, leave the URL selected in
+          // its input so the user can copy it by hand.
           function fallback() {
-            input.hidden = false;
+            var ta = document.createElement('textarea');
+            ta.value = input.value;
+            ta.setAttribute('readonly', '');
+            ta.style.position = 'fixed';
+            ta.style.top = '0';
+            ta.style.opacity = '0';
+            document.body.appendChild(ta);
+            ta.select();
+            ta.setSelectionRange(0, ta.value.length);
+            var ok = false;
+            try { ok = document.execCommand('copy'); } catch (e) { ok = false; }
+            document.body.removeChild(ta);
+            if (ok) { done(); return; }
             input.focus();
             input.select();
           }
@@ -175,6 +274,85 @@ pub const NAV_JS: &str = r##"// Okuninushi global menu toggle.
   });
   document.addEventListener('keydown', function (ev) {
     if (ev.key === 'Escape') { closeAll(null); }
+  });
+})();
+
+// Okuninushi blob-page "copy file content" buttons: fetch the
+// raw file, then copy it with the same Clipboard-API +
+// execCommand fallback strategy as the clone box (the fallback
+// keeps it working on plain http://, where navigator.clipboard
+// does not exist). The button label swaps to its data-copied
+// text for a moment on success.
+(function () {
+  var btns = document.querySelectorAll('.copy-file-btn');
+  function fallbackCopy(text, done) {
+    var ta = document.createElement('textarea');
+    ta.value = text;
+    ta.setAttribute('readonly', '');
+    ta.style.position = 'fixed';
+    ta.style.top = '0';
+    ta.style.opacity = '0';
+    document.body.appendChild(ta);
+    ta.select();
+    ta.setSelectionRange(0, ta.value.length);
+    var ok = false;
+    try { ok = document.execCommand('copy'); } catch (e) { ok = false; }
+    document.body.removeChild(ta);
+    if (ok) { done(); }
+  }
+  for (var i = 0; i < btns.length; i++) {
+    (function (btn) {
+      btn.addEventListener('click', function () {
+        var url = btn.getAttribute('data-url');
+        if (!url) { return; }
+        fetch(url, { credentials: 'same-origin' })
+          .then(function (r) { return r.text(); })
+          .then(function (text) {
+            function done() {
+              var original = btn.getAttribute('data-copy-label') || btn.textContent;
+              btn.setAttribute('data-copy-label', original);
+              btn.textContent = btn.getAttribute('data-copied') || original;
+              setTimeout(function () { btn.textContent = original; }, 1600);
+            }
+            if (navigator.clipboard && navigator.clipboard.writeText) {
+              navigator.clipboard.writeText(text).then(done, function () {
+                fallbackCopy(text, done);
+              });
+            } else {
+              fallbackCopy(text, done);
+            }
+          })
+          .catch(function () { /* leave the label unchanged */ });
+      });
+    })(btns[i]);
+  }
+})();
+
+// Project settings: highlight the section navigation entry for
+// the card currently in view (scrollspy). Purely decorative —
+// the anchor links work without it.
+(function () {
+  var nav = document.querySelector('.settings-nav');
+  if (!nav || !('IntersectionObserver' in window)) { return; }
+  var links = {};
+  nav.querySelectorAll('a[href^="#"]').forEach(function (a) {
+    links[a.getAttribute('href').slice(1)] = a;
+  });
+  var visible = {};
+  var obs = new IntersectionObserver(function (entries) {
+    entries.forEach(function (e) {
+      visible[e.target.id] = e.isIntersecting;
+    });
+    var current = null;
+    document.querySelectorAll('.settings-card[id]').forEach(function (card) {
+      if (visible[card.id]) { current = card.id; }
+    });
+    nav.querySelectorAll('a').forEach(function (a) {
+      a.classList.toggle('active', links[current] === a);
+    });
+  }, { rootMargin: '-20% 0px -70% 0px' });
+  document.querySelectorAll('.settings-card[id]').forEach(function (card) {
+    obs.observe(card);
   });
 })();
 "##;
@@ -511,6 +689,12 @@ th{
   border:1px solid var(--border);padding:7px 10px;white-space:nowrap;
 }
 td{border:1px solid var(--border);padding:7px 10px;vertical-align:top}
+/* Markdown (GFM) tables: column alignment from the delimiter row
+   (`:---`, `:---:`, `---:`). Colours come from the shared table
+   rules above, so bundled themes follow automatically. */
+table.md-table th.ta-left,table.md-table td.ta-left{text-align:left}
+table.md-table th.ta-center,table.md-table td.ta-center{text-align:center}
+table.md-table th.ta-right,table.md-table td.ta-right{text-align:right}
 table tr:hover td{background:#FBF9FF}
 /* Wide tables scroll inside their own box (GitHub-style containment)
    instead of pushing the whole page sideways on narrow screens. */
@@ -731,6 +915,34 @@ button.link-button{background:none;border:none;padding:0;color:var(--accent);
 }
 .filters label{display:inline-flex;align-items:flex-start;gap:6px;padding-top:2px}
 
+/* ---------- runner project-scope picker (wired by /assets/scope.js) ---------- */
+/* A filterable checkbox grid for the admin runners page: the
+   tools row (filter / select-all / clear-all / selected count)
+   stays inert without JS, the grid itself is a plain form. All
+   colors go through the shared tokens so themes follow. */
+.scope-box{margin-top:6px}
+.scope-tools{
+  display:flex;flex-wrap:wrap;align-items:center;gap:6px 10px;margin-bottom:8px;
+}
+.scope-filter{min-width:180px;flex:0 1 240px}
+.scope-count{color:var(--muted);font-size:12.5px}
+.scope-grid{
+  display:grid;grid-template-columns:repeat(auto-fill,minmax(160px,1fr));
+  gap:6px;max-height:264px;overflow-y:auto;
+  border:1px solid var(--border);border-radius:6px;padding:8px;
+  background:var(--surface);
+}
+.scope-grid label{
+  display:flex;align-items:center;gap:6px;margin:0;padding:4px 8px;
+  border:1px solid var(--border);border-radius:6px;
+  font-family:var(--mono);font-size:12.5px;overflow-wrap:anywhere;cursor:pointer;
+}
+.scope-grid label:hover{background:var(--hover)}
+.scope-grid input{margin:0}
+/* Recent-jobs sub-row on the admin runners page. */
+tr.runner-jobs>td{background:var(--surface)}
+tr.runner-jobs table.list{margin-top:6px}
+
 /* ---------- vertical forms (Pajamas form groups) ---------- */
 /* Label above the field, fields on an 8/16px spacing rhythm. */
 .vform p{margin:0 0 14px}
@@ -944,6 +1156,58 @@ summary.pr-file-head{cursor:pointer}
 .file-meta{color:var(--muted);font-size:12px}
 .file-note{padding:0 10px}
 .file-scroll{overflow-x:auto}
+/* Blob / blame actions in the file head (Raw, Download, Blame,
+   copy) and the GitHub-style code browsing additions. Colours
+   ride the shared palette tokens, so bundled themes follow. */
+:root{
+  --tok-kw:var(--brand);
+  --tok-str:var(--green);
+  --tok-com:var(--faint);
+  --tok-num:var(--accent-dark);
+}
+.file-actions{margin-left:auto;display:inline-flex;gap:12px;align-items:center;flex:0 0 auto}
+.file-actions button{background:none;border:none;color:var(--brand);cursor:pointer;
+  font:inherit;padding:0}
+.file-actions button:hover{text-decoration:underline}
+.tok-kw{color:var(--tok-kw);font-weight:600}
+.tok-str{color:var(--tok-str)}
+.tok-com{color:var(--tok-com);font-style:italic}
+.tok-num{color:var(--tok-num)}
+td.ln a{color:inherit;text-decoration:none}
+td.ln a:hover{text-decoration:underline}
+table.diff tr:target td{background:var(--hover)}
+.commit-bar{display:flex;gap:10px;align-items:baseline;background:var(--surface);
+  border:1px solid var(--border);border-radius:6px;padding:8px 12px;margin:0 0 10px}
+.commit-bar .commit-author{font-weight:600;flex:0 0 auto}
+.commit-bar .commit-subject{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.commit-bar .commit-right{margin-left:auto;flex:0 0 auto}
+table.tree-list td.tree-msg{color:var(--muted);max-width:420px;overflow:hidden;
+  text-overflow:ellipsis;white-space:nowrap}
+table.tree-list td.tree-time{color:var(--muted);text-align:right;white-space:nowrap}
+td.blame-meta{color:var(--muted);white-space:nowrap;border-right:1px solid var(--border);
+  padding-right:10px;font-size:12px}
+.blame-author{font-weight:600;color:var(--text)}
+.brand-icon{height:24px;width:24px;vertical-align:-6px;margin-right:8px;border-radius:5px}
+/* Project settings (GitHub/GitLab pattern): a section
+   navigation on the left, settings grouped into cards on the
+   right. Grouping is carried by spacing (24px between cards,
+   the section gap inside stays the global rhythm) and the card
+   border, not by extra rules; colours stay on the shared
+   tokens so bundled themes follow. */
+.settings-layout{display:grid;grid-template-columns:200px minmax(0,1fr);
+  gap:24px;align-items:start}
+.settings-nav{position:sticky;top:16px;display:flex;flex-direction:column;gap:2px}
+.settings-nav a{padding:7px 10px;border-radius:6px;color:var(--text);text-decoration:none}
+.settings-nav a:hover{background:var(--hover);text-decoration:none}
+.settings-nav a.active{background:var(--surface);font-weight:600}
+.settings-main{min-width:0}
+.settings-card{border:1px solid var(--border);border-radius:12px;
+  padding:2px 24px 14px;margin:0 0 24px;scroll-margin-top:16px}
+.settings-card h2:first-child{margin-top:12px}
+@media (max-width:860px){
+  .settings-layout{grid-template-columns:minmax(0,1fr)}
+  .settings-nav{position:static;flex-direction:row;flex-wrap:wrap}
+}
 /* A long path in the blob header wraps inside the flex bar
    instead of pushing the meta (or the page) sideways. */
 .file-head code{overflow-wrap:anywhere;min-width:0}

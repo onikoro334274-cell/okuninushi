@@ -94,6 +94,22 @@
 //!   okuninushi backup ...        create / list / verify / restore a
 //!                            whole-site backup archive (backup.rs;
 //!                            see README.md, "Backup / restore")
+//!   okuninushi rescan-refs <key>/<repo> [--apply-effects]
+//!                            re-scan a repository's whole history
+//!                            and link its commits to issues; links
+//!                            only unless --apply-effects also
+//!                            applies Closes transitions and @time
+//!                            entries (server must be stopped)
+//!   okuninushi repo-move <source-key>/<repo-name> <dest-key>
+//!                            move a repository to another project
+//!                            (server must be stopped; CI variables
+//!                            and webhooks stay with the source
+//!                            project)
+//!   okuninushi export <project key> --out <dir>
+//!                            write a project in the migration
+//!                            intermediate format that
+//!                            mikazuchi-import reads (see
+//!                            docs/migration.md)
 
 mod api;
 mod assets;
@@ -110,6 +126,7 @@ mod gantt_web;
 mod milestones_web;
 mod git_http;
 mod git_ops;
+mod highlight;
 mod holidays;
 mod i18n;
 mod issues_web;
@@ -136,6 +153,9 @@ mod wiki_web;
 mod workflow_def;
 mod workflow_web;
 mod access_log;
+mod export;
+mod repo_move;
+mod rescan;
 
 use kunitokotachi::router::RouteOpts;
 use kunitokotachi::{Handler, Request, Response, Router};
@@ -319,22 +339,34 @@ fn csrf_cookie_layer(mut req: Request, next: Handler) -> kunitokotachi::router::
 }
 
 /// Resolve the display time zone for one request: the
-/// session user's own setting when they have one, else
-/// the site default from the environment. Resolution reads the
+/// session user's own setting when they have one, else the
+/// effective site default (the site setting `timezone` from the
+/// admin screen, then the `OKUNINUSHI_TIMEZONE` environment
+/// value). Resolution reads the
 /// session cookie directly (not `current_user`) so it also works
 /// for handlers that resolve the user themselves; an absent or
 /// stale session simply falls back to the site default.
 fn resolve_request_tz(state: &AppState, headers: &kunitokotachi::Headers) -> tz::Tz {
-    let user_spec = (|| {
-        let raw = futsunushi::cookie_value(headers, futsunushi::SESSION_COOKIE)?;
-        let conn = state.db.lock().ok()?;
-        let uid = db::session_user_id(&conn, &futsunushi::sha256_hex(&raw))
-            .ok()??;
-        db::user_timezone(&conn, uid).ok()?
-    })();
+    // One DB lock covers both reads: the session user's own
+    // setting and the site setting behind the site default.
+    let (user_spec, site_default) = {
+        let conn = match state.db.lock() {
+            Ok(conn) => conn,
+            Err(_) => return state.config.site_timezone.clone(),
+        };
+        let site_default =
+            tz::effective_site_default(&conn, &state.config.site_timezone);
+        let user_spec = (|| {
+            let raw = futsunushi::cookie_value(headers, futsunushi::SESSION_COOKIE)?;
+            let uid = db::session_user_id(&conn, &futsunushi::sha256_hex(&raw))
+                .ok()??;
+            db::user_timezone(&conn, uid).ok()?
+        })();
+        (user_spec, site_default)
+    };
     match user_spec {
-        Some(spec) => tz::parse(&spec).unwrap_or_else(|| state.config.site_timezone.clone()),
-        None => state.config.site_timezone.clone(),
+        Some(spec) => tz::parse(&spec).unwrap_or_else(|| site_default.clone()),
+        None => site_default,
     }
 }
 
@@ -522,6 +554,20 @@ fn build_router(state: AppState) -> Router {
                 async move { api::create_issue_comment(s, req).await }
             }
         })
+        .route("DELETE", "/api/v1/issues/:id/comments/:comment_id", RouteOpts::default(), {
+            let s = state.clone();
+            move |req: Request| {
+                let s = s.clone();
+                async move { api::delete_issue_comment(s, req).await }
+            }
+        })
+        .route("PATCH", "/api/v1/issues/:id/comments/:comment_id", RouteOpts::default(), {
+            let s = state.clone();
+            move |req: Request| {
+                let s = s.clone();
+                async move { api::update_issue_comment(s, req).await }
+            }
+        })
         .route("GET", "/api/v1/projects/:key/repos", RouteOpts::default(), {
             let s = state.clone();
             move |req: Request| {
@@ -658,8 +704,11 @@ fn build_router(state: AppState) -> Router {
         // key, so this can never collide with a project.
         .get("/assets/kanban.js", h(&state, kanban_web::kanban_js_asset))
         .get("/assets/app.css", h(&state, assets::app_css_asset))
+        .get("/assets/icon-256.png", h(&state, assets::icon_asset))
+        .get("/favicon.ico", h(&state, assets::favicon_asset))
         .get("/assets/nav.js", h(&state, assets::nav_js_asset))
         .get("/assets/keys.js", h(&state, assets::keys_js_asset))
+        .get("/assets/scope.js", h(&state, assets::scope_js_asset))
         // Theme stylesheet (Redmine-style CSS customization). The
         // file lives on the server filesystem under the themes dir;
         // only the *selection* is made in the web UI (themes.rs).
@@ -738,6 +787,8 @@ fn build_router(state: AppState) -> Router {
         .post("/admin/site/smtp", h(&state, site_admin::admin_smtp_submit))
         // Site administration: forced password change switch.
         .post("/admin/site/password-change", h(&state, site_admin::admin_password_change_submit))
+        // Site administration: site default time zone.
+        .post("/admin/site/timezone", h(&state, site_admin::site_timezone_submit))
         // Site administration: default webhooks, copied
         // into every new project.
         .get("/admin/webhooks", h(&state, kotoshironushi_hooks_web::admin_webhooks_page))
@@ -864,6 +915,10 @@ fn build_router(state: AppState) -> Router {
         .post("/:key/:repo/pulls/:number/auto-merge/cancel", h(&state, pulls_web::pull_auto_merge_cancel))
         // CI/CD pipelines. The literal `pipelines`
         // segment wins over the repository browser's tree paths.
+        // The project-level list (all repositories of the
+        // project) sits at /:key/pipelines; its literal segment
+        // wins over /:key/:repo the same way.
+        .get("/:key/pipelines", h(&state, hayatama_web::project_pipelines_page))
         .get("/:key/:repo/pipelines", h(&state, hayatama_web::pipelines_page))
         .post("/:key/:repo/pipelines", h(&state, hayatama_web::pipeline_manual_run))
         .get("/:key/:repo/pipelines/:number", h(&state, hayatama_web::pipeline_detail_page))
@@ -879,6 +934,9 @@ fn build_router(state: AppState) -> Router {
         .get("/:key/issues/:number/time_entries/:entry_id/edit", h(&state, issues_web::edit_time_entry_page))
         .post("/:key/issues/:number/time_entries/:entry_id/update", h(&state, issues_web::update_time_entry_submit))
         .post("/:key/issues/:number/time_entries/:entry_id/delete", h(&state, issues_web::delete_time_entry_submit))
+        .post("/:key/issues/:number/comments/:comment_id/delete", h(&state, issues_web::delete_issue_comment_submit))
+        .get("/:key/issues/:number/comments/:comment_id/edit", h(&state, issues_web::edit_issue_comment_page))
+        .post("/:key/issues/:number/comments/:comment_id/update", h(&state, issues_web::edit_issue_comment_submit))
         // Wiki + cross search. Registered before the repo
         // browser so `/:key/wiki/...` wins over `/:key/:repo/...` on
         // literal-count ties.
@@ -930,8 +988,15 @@ fn build_router(state: AppState) -> Router {
         .get("/:key/search", h(&state, wiki_web::search_page))
         .get("/:key/:repo/delete", h(&state, web::repo_delete_page))
         .post("/:key/:repo/delete", h(&state, web::repo_delete_submit))
+        .post("/:key/:repo/rescan-refs", h(&state, web::repo_rescan_refs_submit))
+        .get("/:key/:repo/fork", h(&state, web::repo_fork_page))
+        .post("/:key/:repo/fork", h(&state, web::repo_fork_submit))
+        .get("/:key/:repo/forks", h(&state, web::repo_forks_page))
+        .get("/:key/:repo/sync", h(&state, web::repo_sync_page))
+        .post("/:key/:repo/sync-upstream", h(&state, web::repo_sync_submit))
         .get("/:key/:repo/search", h(&state, web::code_search_page))
         .get("/:key/:repo/raw", h(&state, web::raw_file))
+        .get("/:key/:repo/blame", h(&state, web::blame_page))
         .get("/:key/:repo", h(&state, web::repo_home))
         .get("/:key/:repo/tree", h(&state, web::tree_page))
         .get("/:key/:repo/blob", h(&state, web::blob_page))
@@ -1302,6 +1367,9 @@ async fn main() {
         Some("ssh-authorized-keys") => ssh_authorized_keys_cli(),
         Some("ssh-shell") => std::process::exit(ssh_shell_cli(&args[1..])),
         Some("backup") => ukemochi::run_cli(&args[1..], &load_config()),
+        Some("rescan-refs") => rescan::run_cli(&args[1..], &load_config()),
+        Some("repo-move") => repo_move::run_cli(&args[1..], &load_config()),
+        Some("export") => export::run_cli(&args[1..], &load_config()),
         Some("serve") | None => serve().await,
         Some(other) => Err(format!("unknown subcommand: {other}")),
     };

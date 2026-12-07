@@ -19,9 +19,11 @@
 //! Resolution order for a request:
 //!   1. the signed-in user's own setting (settings screen, stored
 //!      in the `user_timezones` table; empty = no override),
-//!   2. the site default from the `OKUNINUSHI_TIMEZONE` environment
+//!   2. the site default from the site settings screen
+//!      (`site_settings` key `timezone`, set on `/admin/site`),
+//!   3. the site default from the `OKUNINUSHI_TIMEZONE` environment
 //!      variable,
-//!   3. UTC (the historical behaviour, so an unconfigured site
+//!   4. UTC (the historical behaviour, so an unconfigured site
 //!      renders exactly as before).
 //!
 //! The per-request zone travels in a tokio task-local set by the
@@ -232,6 +234,19 @@ pub fn site_default() -> Tz {
         }
     }
     Tz::utc()
+}
+
+/// The *effective* site default: the site setting `timezone`
+/// (saved on the `/admin/site` screen) when it holds a parseable
+/// value, else the environment default (`env_default`, normally
+/// `Config.site_timezone` from `OKUNINUSHI_TIMEZONE`). A stored
+/// value that no longer parses is ignored, never fatal — the
+/// admin screen validates on save, so this is only a safety net.
+pub fn effective_site_default(conn: &crate::db::Connection, env_default: &Tz) -> Tz {
+    match crate::db::site_setting(conn, "timezone") {
+        Ok(Some(spec)) => parse(&spec).unwrap_or_else(|| env_default.clone()),
+        _ => env_default.clone(),
+    }
 }
 
 // ---------- per-request zone ----------

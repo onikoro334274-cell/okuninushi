@@ -102,14 +102,26 @@ struct Ctx {
 fn load(state: &AppState, req: &Request) -> Result<Ctx, Response> {
     let user = web::require_user(state, &req.headers)?;
     let key = req.param("key").unwrap_or("").to_string();
-    let (project, role) = web::load_project_for(state, &user, &key).ok_or_else(web::not_found)?;
     let repo_name = req.param("repo").unwrap_or("").to_string();
+    let (project, role) = match web::load_project_for(state, &user, &key) {
+        Some(pr) => pr,
+        None => {
+            return Err(web::moved_repo_response(state, req, &user, &key, &repo_name));
+        }
+    };
     let repo = {
         let conn = state.db.lock().unwrap();
         db::repo_by_name(&conn, project.id, &repo_name)
             .ok()
             .flatten()
-            .ok_or_else(web::not_found)?
+    };
+    let repo = match repo {
+        Some(r) => r,
+        None => {
+            return Err(web::moved_repo_response(
+                state, req, &user, &key, &repo_name,
+            ));
+        }
     };
     let disk = state.config.repos_dir.join(&repo.disk_path);
     Ok(Ctx {
@@ -437,6 +449,8 @@ struct PullFormValues {
     title: String,
     body: String,
     draft: bool,
+    /// Head repository for a cross-repository PR (0 = same repo).
+    head_repo_id: i64,
 }
 
 impl PullFormValues {
@@ -447,7 +461,119 @@ impl PullFormValues {
             title: field(form, "title"),
             body: field(form, "body"),
             draft: form.contains_key("draft"),
+            head_repo_id: field(form, "head_repo_id")
+                .parse()
+                .unwrap_or(0),
         }
+    }
+}
+
+/// Repositories in the same fork network as `repo` (excluding
+/// itself) whose project the user can write to — the candidates
+/// for a cross-repository PR head. The network is walked in both
+/// directions (fork sources up, forks down), so a fork can open a
+/// PR on its upstream, on the network root, or on a sibling fork.
+fn fork_network_candidates(
+    state: &AppState,
+    user: &User,
+    repo: &Repository,
+) -> Vec<(Project, Repository)> {
+    let conn = state.db.lock().unwrap();
+    let mut seen: Vec<i64> = vec![repo.id];
+    let mut queue: Vec<i64> = vec![repo.id];
+    let mut found: Vec<Repository> = Vec::new();
+    while let Some(id) = queue.pop() {
+        if let Ok(Some(parent)) = db::fork_source_id(&conn, id) {
+            if !seen.contains(&parent) {
+                seen.push(parent);
+                queue.push(parent);
+            }
+        }
+        if let Ok(children) = db::forks_of(&conn, id) {
+            for child in children {
+                if !seen.contains(&child.id) {
+                    seen.push(child.id);
+                    queue.push(child.id);
+                    found.push(child);
+                }
+            }
+        }
+        if id != repo.id {
+            if let Ok(Some(r)) = db::repo_by_id(&conn, id) {
+                if !found.iter().any(|f| f.id == r.id) {
+                    found.push(r);
+                }
+            }
+        }
+    }
+    let mut out: Vec<(Project, Repository)> = Vec::new();
+    for r in found {
+        if r.id == repo.id {
+            continue;
+        }
+        let project = match db::project_by_id(&conn, r.project_id) {
+            Ok(Some(p)) => p,
+            _ => continue,
+        };
+        let role = db::member_role(&conn, project.id, user)
+            .ok()
+            .flatten()
+            .unwrap_or_default();
+        if can_write(&role) {
+            out.push((project, r));
+        }
+    }
+    out.sort_by(|a, b| {
+        a.0.key
+            .cmp(&b.0.key)
+            .then_with(|| a.1.name.cmp(&b.1.name))
+    });
+    out
+}
+
+/// The head-repository UI state for the PR create form: which
+/// repository supplies the source branch.
+struct HeadUi {
+    /// Selected head repository id (0 = the PR's own repository).
+    head_repo_id: i64,
+    /// Branches of the head repository.
+    source_branches: Vec<String>,
+    /// The <option> rows for the head repository switcher.
+    options_html: String,
+}
+
+fn head_ui(
+    lang: &str,
+    ctx: &Ctx,
+    candidates: &[(Project, Repository)],
+    selected: i64,
+    state: &AppState,
+) -> HeadUi {
+    let mut options_html = format!(
+        "<option value=\"0\"{}>{}</option>",
+        if selected == 0 { " selected" } else { "" },
+        esc(&i18n::t(lang, "pulls.new.head_repo_same")),
+    );
+    let mut source_branches = git_ops::list_branches(&ctx.disk);
+    for (p, r) in candidates {
+        let sel = if r.id == selected { " selected" } else { "" };
+        options_html.push_str(&format!(
+            "<option value=\"{}\"{}>{}/{}</option>",
+            r.id,
+            sel,
+            esc(&p.key),
+            esc(&r.name),
+        ));
+        if r.id == selected {
+            source_branches = git_ops::list_branches(
+                &state.config.repos_dir.join(&r.disk_path),
+            );
+        }
+    }
+    HeadUi {
+        head_repo_id: selected,
+        source_branches,
+        options_html,
     }
 }
 
@@ -456,10 +582,28 @@ pub async fn pulls_new_page(state: AppState, req: Request) -> Response {
         Ok(c) => c,
         Err(r) => return r,
     };
-    if !can_write(&ctx.role) {
+    let candidates = fork_network_candidates(&state, &ctx.user, &ctx.repo);
+    let want_head: i64 = req
+        .query_get("head_repo")
+        .and_then(|v| v.parse().ok())
+        .unwrap_or(0);
+    let head_id = if want_head != 0
+        && candidates.iter().any(|(_, r)| r.id == want_head)
+    {
+        want_head
+    } else {
+        0
+    };
+    // Same-repository PRs need a writer role on this repository;
+    // a cross-repository PR needs a writer role on the HEAD
+    // repository instead (membership here is already established
+    // by `load`), matching how forks propose changes upstream.
+    if head_id == 0 && !can_write(&ctx.role) {
         return web::forbidden();
     }
-    let branches = git_ops::list_branches(&ctx.disk);
+    let head = head_ui(&ctx.user.locale, &ctx, &candidates, head_id, &state);
+    let branches = &head.source_branches;
+    let target_branches = git_ops::list_branches(&ctx.disk);
     let source_default = req
         .query_get("source")
         .filter(|s| branches.contains(&s.to_string()))
@@ -473,7 +617,7 @@ pub async fn pulls_new_page(state: AppState, req: Request) -> Response {
         });
     let target_default = req
         .query_get("target")
-        .filter(|s| branches.contains(&s.to_string()))
+        .filter(|s| target_branches.contains(&s.to_string()))
         .map(|s| s.to_string())
         .unwrap_or_else(|| ctx.repo.default_branch.clone());
     // A fresh form starts from the project's PR template, when one
@@ -492,9 +636,10 @@ pub async fn pulls_new_page(state: AppState, req: Request) -> Response {
         title: String::new(),
         body: template_body,
         draft: false,
+        head_repo_id: head_id,
     };
     let sidebar = crate::web::project_sidebar(&state, &ctx.user.locale, &ctx.project, &ctx.role, "repos");
-    render_pulls_new(&ctx, &sidebar, &values, &[], 200)
+    render_pulls_new(&ctx, &sidebar, &values, &[], 200, &head)
 }
 
 /// The PR create page, shared by the fresh page and the
@@ -505,9 +650,11 @@ fn render_pulls_new(
     values: &PullFormValues,
     errors: &[FormError],
     status: u16,
+    head: &HeadUi,
 ) -> Response {
     let lang = &ctx.user.locale;
-    let branches = git_ops::list_branches(&ctx.disk);
+    let target_branches = git_ops::list_branches(&ctx.disk);
+    let branches = &head.source_branches;
     let crumbs = repo_crumbs(
         ctx,
         vec![
@@ -521,7 +668,12 @@ fn render_pulls_new(
             ),
         ],
     );
-    if branches.len() < 2 {
+    let enough = if head.head_repo_id == 0 {
+        target_branches.len() >= 2
+    } else {
+        !branches.is_empty() && !target_branches.is_empty()
+    };
+    if !enough {
         let body = format!(
             "{}{}<h2>{}</h2><p>{}</p>",
             crumbs,
@@ -532,9 +684,22 @@ fn render_pulls_new(
         let title = i18n::t(lang, "pulls.new.title");
         return web::page_project(&title, Some(&ctx.user), &ctx.csrf, &body, sidebar.to_string());
     }
+    // The head-repository switcher is its own GET form: choosing a
+    // fork reloads the page with that repository's branches.
+    let switcher = format!(
+        "<form method=\"get\" action=\"/{}/{}/pulls/new\" class=\"vform\">\
+         <p><label>{} <select name=\"head_repo\">{}</select></label> \
+         <button type=\"submit\">{}</button></p></form>",
+        esc(&ctx.project.key),
+        esc(&ctx.repo.name),
+        i18n::t(lang, "pulls.new.head_repo"),
+        head.options_html,
+        i18n::t(lang, "pulls.new.head_repo_apply"),
+    );
     let body = format!(
-        "{}{}<h2>{}</h2>{}\
+        "{}{}<h2>{}</h2>{}{}\
          <form method=\"post\" action=\"/{}/{}/pulls\" class=\"vform\">{}\
+         <input type=\"hidden\" name=\"head_repo_id\" value=\"{}\">\
          <p><label>{} <select id=\"field-source_branch\" name=\"source_branch\">{}</select></label>{} → \
          <label>{} <select id=\"field-target_branch\" name=\"target_branch\">{}</select></label>{}</p>\
          <p><label>{}<br><input id=\"field-title\" name=\"title\" size=\"60\" required value=\"{}\"></label>{}</p>\
@@ -545,14 +710,16 @@ fn render_pulls_new(
         header(ctx, "pulls"),
         i18n::t(lang, "pulls.new.title"),
         error_summary(lang, errors),
+        switcher,
         esc(&ctx.project.key),
         esc(&ctx.repo.name),
         csrf_field(&ctx.csrf),
+        head.head_repo_id,
         i18n::t(lang, "pulls.new.source"),
-        branch_options(&branches, &values.source_branch),
+        branch_options(branches, &values.source_branch),
         field_error(errors, "source_branch"),
         i18n::t(lang, "pulls.new.target"),
-        branch_options(&branches, &values.target_branch),
+        branch_options(&target_branches, &values.target_branch),
         field_error(errors, "target_branch"),
         i18n::t(lang, "pulls.new.pr_title"),
         esc(&values.title),
@@ -574,11 +741,23 @@ pub async fn pulls_create_submit(state: AppState, req: Request) -> Response {
         Ok(c) => c,
         Err(r) => return r,
     };
-    if !can_write(&ctx.role) {
-        return web::forbidden();
-    }
     let form = req.form();
     if !futsunushi::csrf_valid(&req.headers, &field(&form, "csrf_token")) {
+        return web::forbidden();
+    }
+    let values0 = PullFormValues::from_form(&form);
+    let head_req = values0.head_repo_id;
+    let cross = head_req != 0 && head_req != ctx.repo.id;
+    let candidates = fork_network_candidates(&state, &ctx.user, &ctx.repo);
+    let head_sel: Option<&(Project, Repository)> = if cross {
+        candidates.iter().find(|(_, r)| r.id == head_req)
+    } else {
+        None
+    };
+    // Same-repository PRs need a writer role here; cross-repository
+    // PRs need one on the head repository (checked via the
+    // candidate list) — membership here suffices to propose.
+    if !cross && !can_write(&ctx.role) {
         return web::forbidden();
     }
     let lang = ctx.user.locale.clone();
@@ -596,15 +775,26 @@ pub async fn pulls_create_submit(state: AppState, req: Request) -> Response {
             i18n::t(&lang, "pulls.error.title_required"),
         ));
     }
-    if source == target {
+    if cross && head_sel.is_none() {
+        errors.push(FormError::global(i18n::t(
+            &lang,
+            "pulls.error.head_repo_invalid",
+        )));
+    }
+    if !cross && source == target {
         errors.push(FormError::field(
             "source_branch",
             i18n::t(&lang, "pulls.error.same_branch"),
         ));
     }
-    let branches = git_ops::list_branches(&ctx.disk);
-    let source_ok = branches.contains(&source);
-    let target_ok = branches.contains(&target);
+    let target_branches = git_ops::list_branches(&ctx.disk);
+    let head_disk = head_sel.map(|(_, hr)| state.config.repos_dir.join(&hr.disk_path));
+    let source_branches = match &head_disk {
+        Some(d) => git_ops::list_branches(d),
+        None => target_branches.clone(),
+    };
+    let source_ok = source_branches.contains(&source);
+    let target_ok = target_branches.contains(&target);
     if !source_ok {
         errors.push(FormError::field(
             "source_branch",
@@ -617,12 +807,37 @@ pub async fn pulls_create_submit(state: AppState, req: Request) -> Response {
             i18n::t(&lang, "pulls.error.branch_missing"),
         ));
     }
-    if source_ok && target_ok && source != target {
+    if source_ok && target_ok && (cross || source != target) {
         // There must be at least one commit in source that target lacks.
-        let has_changes = match (
-            git_ops::branch_tip(&ctx.disk, &source),
-            git_ops::branch_tip(&ctx.disk, &target),
-        ) {
+        let source_tip = match (&head_disk, cross) {
+            (Some(d), true) => {
+                // Materialize the fork's branch under a temporary
+                // ref (the PR has no id yet); removed right after
+                // the check, and again for real at creation.
+                let tmp_ref = format!(
+                    "refs/pull-heads/tmp-{}-{}",
+                    ctx.user.id,
+                    std::time::SystemTime::now()
+                        .duration_since(std::time::UNIX_EPOCH)
+                        .map(|d| d.as_nanos())
+                        .unwrap_or(0)
+                );
+                let tip = if git_ops::fetch_ref(
+                    &ctx.disk,
+                    d,
+                    &format!("refs/heads/{source}"),
+                    &tmp_ref,
+                ) {
+                    git_ops::ref_tip(&ctx.disk, &tmp_ref)
+                } else {
+                    None
+                };
+                let _ = git_ops::delete_ref(&ctx.disk, &tmp_ref);
+                tip
+            }
+            _ => git_ops::branch_tip(&ctx.disk, &source),
+        };
+        let has_changes = match (source_tip, git_ops::branch_tip(&ctx.disk, &target)) {
             (Some(s), Some(t)) => {
                 git_ops::merge_base(&ctx.disk, &t, &s).map(|mb| mb != s).unwrap_or(false)
             }
@@ -633,16 +848,23 @@ pub async fn pulls_create_submit(state: AppState, req: Request) -> Response {
         }
     }
     let conn = state.db.lock().unwrap();
-    if errors.is_empty()
-        && db::open_pr_exists(&conn, ctx.repo.id, &source, &target).unwrap_or(false)
-    {
-        errors.push(FormError::global(i18n::t(&lang, "pulls.error.duplicate")));
+    if errors.is_empty() {
+        let dup = if cross {
+            db::open_cross_pr_exists(&conn, ctx.repo.id, head_req, &source, &target)
+                .unwrap_or(false)
+        } else {
+            db::open_pr_exists(&conn, ctx.repo.id, &source, &target).unwrap_or(false)
+        };
+        if dup {
+            errors.push(FormError::global(i18n::t(&lang, "pulls.error.duplicate")));
+        }
     }
     if !errors.is_empty() {
         drop(conn);
         let values = PullFormValues::from_form(&form);
+        let head = head_ui(&lang, &ctx, &candidates, head_req, &state);
         let sidebar = crate::web::project_sidebar(&state, &ctx.user.locale, &ctx.project, &ctx.role, "repos");
-        return render_pulls_new(&ctx, &sidebar, &values, &errors, 400);
+        return render_pulls_new(&ctx, &sidebar, &values, &errors, 400, &head);
     }
     let pr_id = match db::create_pull_request(
         &conn,
@@ -656,6 +878,11 @@ pub async fn pulls_create_submit(state: AppState, req: Request) -> Response {
         Ok(id) => id,
         Err(_) => return err(&i18n::t(&lang, "pulls.error.create_failed")),
     };
+    if cross {
+        // Record the head repository so every later read (diff,
+        // merge check, CI, merge) resolves the source in the fork.
+        let _ = db::set_pr_head_repo(&conn, pr_id, head_req);
+    }
     if form.contains_key("draft") {
         let _ = db::set_pr_draft(&conn, pr_id, true);
     }
@@ -848,6 +1075,20 @@ pub async fn pull_detail_page(state: AppState, req: Request) -> Response {
         Ok(p) => p,
         Err(r) => return r,
     };
+    // Refresh the materialized head of a cross-repository PR
+    // before merge_check and the diff read it (the fetch is local
+    // and cheap; same-repository PRs just read their branch).
+    let refreshed_tip = pr_source_tip(&state, &pr, &ctx.disk);
+    let head_repo = {
+        let conn = state.db.lock().unwrap();
+        db::pr_head_repo(&conn, pr.id).ok().flatten()
+    };
+    let head_project = {
+        let conn = state.db.lock().unwrap();
+        head_repo
+            .as_ref()
+            .and_then(|h| db::project_by_id(&conn, h.project_id).ok().flatten())
+    };
     let conn = state.db.lock().unwrap();
     let comments = db::list_pr_comments(&conn, pr.id).unwrap_or_default();
     let linked_issues = db::issues_for_pr(&conn, pr.id).unwrap_or_default();
@@ -881,6 +1122,17 @@ pub async fn pull_detail_page(state: AppState, req: Request) -> Response {
         user_label_html(&conn, Some(pr.author_id)),
         fmt_ts(pr.created_at)
     );
+    if let (Some(h), Some(hp)) = (&head_repo, &head_project) {
+        meta.push_str(&format!(
+            "<p><span class=\"badge\">{}</span> {}</p>",
+            esc(&i18n::t(&lang, "pulls.cross_badge")),
+            i18n::tf(
+                &lang,
+                "pulls.head_from",
+                &[("project", &esc(&hp.key)), ("repo", &esc(&h.name))],
+            ),
+        ));
+    }
     if pr.status == "merged" {
         let method_label = match pr.merge_method.as_deref() {
             Some("squash") => i18n::t(&lang, "pulls.method.squash"),
@@ -996,7 +1248,7 @@ pub async fn pull_detail_page(state: AppState, req: Request) -> Response {
             by_anchor.entry((p.clone(), c.line)).or_default().push(c);
         }
     }
-    let source_tip = git_ops::branch_tip(&ctx.disk, &pr.source_branch);
+    let source_tip = refreshed_tip.clone();
     let target_tip = git_ops::branch_tip(&ctx.disk, &pr.target_branch);
     // "Changes since your last review": when this user
     // has a recorded review head and the branch moved since, the
@@ -1525,12 +1777,32 @@ pub async fn pull_detail_page(state: AppState, req: Request) -> Response {
     // After a merge, offer to delete the source branch (optional,
     // explicit action — never automatic). The button only appears
     // while the branch still exists and is deletable; the submit
-    // handler re-checks every condition server-side.
-    if pr.status == "merged"
-        && can_write(&ctx.role)
-        && pr.source_branch != ctx.repo.default_branch
-        && git_ops::branch_tip(&ctx.disk, &pr.source_branch).is_some()
-    {
+    // handler re-checks every condition server-side. For a
+    // cross-repository PR the branch lives in the fork, and the
+    // offer goes to writers of the fork's project instead.
+    let cleanup_offered = if pr.status != "merged" {
+        false
+    } else if let (Some(h), Some(_hp)) = (&head_repo, &head_project) {
+        let head_role = {
+            let conn = state.db.lock().unwrap();
+            db::member_role(&conn, h.project_id, &ctx.user)
+                .ok()
+                .flatten()
+                .unwrap_or_default()
+        };
+        can_write(&head_role)
+            && pr.source_branch != h.default_branch
+            && git_ops::branch_tip(
+                &state.config.repos_dir.join(&h.disk_path),
+                &pr.source_branch,
+            )
+            .is_some()
+    } else {
+        can_write(&ctx.role)
+            && pr.source_branch != ctx.repo.default_branch
+            && git_ops::branch_tip(&ctx.disk, &pr.source_branch).is_some()
+    };
+    if cleanup_offered {
         actions.push_str(&format!(
             "<h2>{}</h2><form method=\"post\" action=\"{}/delete-branch\">{}\
              <p>{}</p><p><button type=\"submit\" class=\"btn-danger\">{}</button></p></form>",
@@ -1733,12 +2005,16 @@ pub async fn pull_review_submit(state: AppState, req: Request) -> Response {
         }
     };
     let body = field(&form, "body");
+    // Resolve the reviewed head BEFORE taking the database lock:
+    // pr_source_tip locks the DB itself for cross-repository PRs
+    // (calling it with the lock held deadlocks the request).
+    let reviewed_head = pr_source_tip(&state, &pr, &ctx.disk);
     {
         let conn = state.db.lock().unwrap();
         let _ = db::add_pr_comment(&conn, pr.id, ctx.user.id, None, None, kind, body.trim());
         // Record the reviewed head for the "since last review"
         // diff.
-        if let Some(head) = git_ops::branch_tip(&ctx.disk, &pr.source_branch) {
+        if let Some(head) = reviewed_head {
             let _ = db::set_review_mark(&conn, pr.id, ctx.user.id, &head);
         }
     }
@@ -1801,14 +2077,71 @@ pub(crate) enum MergeFail {
 /// Returns the new commit id on success. Shared by the web UI and the
 /// REST API so both enforce identical merge semantics; the
 /// per-project AI merge permission is checked by the callers.
+// ---------- cross-repository PR heads ----------
+
+/// Materialize a cross-repository PR's head branch inside the
+/// target repository as `refs/pull-heads/<pr id>` (a local fetch
+/// from the head repository) and return its tip. Pure git work —
+/// safe to call while holding the database lock.
+pub(crate) fn refresh_pr_head(
+    target_disk: &std::path::Path,
+    head_disk: &std::path::Path,
+    pr: &PullRequest,
+) -> Option<String> {
+    let dst = format!("refs/pull-heads/{}", pr.id);
+    let src = format!("refs/heads/{}", pr.source_branch);
+    let _ = git_ops::fetch_ref(target_disk, head_disk, &src, &dst);
+    git_ops::ref_tip(target_disk, &dst)
+}
+
+/// The current source tip of a PR as a commit in the TARGET
+/// repository: same-repository PRs read their branch directly;
+/// cross-repository PRs (from a fork) go through the materialized
+/// ref, refreshed from the head repository on every call. When
+/// the head repository or branch is gone, the last materialized
+/// tip (if any) is what remains.
+pub(crate) fn source_tip_for(
+    repos_dir: &std::path::Path,
+    target_disk: &std::path::Path,
+    head: Option<&Repository>,
+    pr: &PullRequest,
+) -> Option<String> {
+    match head {
+        None => git_ops::branch_tip(target_disk, &pr.source_branch),
+        Some(h) => {
+            refresh_pr_head(target_disk, &repos_dir.join(&h.disk_path), pr)
+        }
+    }
+}
+
+/// `source_tip_for` for callers that hold no database lock: the
+/// head repository is resolved here.
+pub(crate) fn pr_source_tip(
+    state: &AppState,
+    pr: &PullRequest,
+    target_disk: &std::path::Path,
+) -> Option<String> {
+    let head = {
+        let conn = state.db.lock().unwrap();
+        db::pr_head_repo(&conn, pr.id).ok().flatten()
+    };
+    source_tip_for(&state.config.repos_dir, target_disk, head.as_ref(), pr)
+}
+
+/// Execute a merge (or squash) of the PR's source into its target
+/// branch on `disk`. `source_tip` is the source head as a commit
+/// in the SAME repository (see `pr_source_tip`: cross-repository
+/// PRs pass the materialized head), resolved by the caller so
+/// this function stays a pure git operation.
 pub(crate) fn perform_merge_for(
     disk: &std::path::Path,
     pr: &PullRequest,
     method: &str,
     user: &User,
+    source_tip: &str,
 ) -> Result<String, MergeFail> {
     let target_tip = git_ops::branch_tip(disk, &pr.target_branch).ok_or(MergeFail::Failed)?;
-    let source_tip = git_ops::branch_tip(disk, &pr.source_branch).ok_or(MergeFail::Failed)?;
+    let source_tip = source_tip.to_string();
     let base = git_ops::merge_base(disk, &target_tip, &source_tip).ok_or(MergeFail::Failed)?;
     if base == source_tip {
         return Err(MergeFail::NoChanges);
@@ -1852,8 +2185,14 @@ pub(crate) fn perform_merge_for(
     Ok(new_commit)
 }
 
-fn perform_merge(ctx: &Ctx, pr: &PullRequest, method: &str) -> Result<String, MergeFail> {
-    perform_merge_for(&ctx.disk, pr, method, &ctx.user)
+fn perform_merge(
+    state: &AppState,
+    ctx: &Ctx,
+    pr: &PullRequest,
+    method: &str,
+) -> Result<String, MergeFail> {
+    let tip = pr_source_tip(state, pr, &ctx.disk).ok_or(MergeFail::Failed)?;
+    perform_merge_for(&ctx.disk, pr, method, &ctx.user, &tip)
 }
 
 pub async fn pull_merge_submit(state: AppState, req: Request) -> Response {
@@ -1891,6 +2230,9 @@ pub async fn pull_merge_submit(state: AppState, req: Request) -> Response {
             &i18n::t(&ctx.user.locale, "pulls.error.not_open"),
         );
     }
+    // Refresh the (possibly cross-repository) head before the
+    // shared mergeability decision reads it.
+    let _ = pr_source_tip(&state, &pr, &ctx.disk);
     // The mergeability decision itself lives in db::merge_check
     // — shared with the API and the auto-merge attempt.
     let check = {
@@ -1943,7 +2285,7 @@ pub async fn pull_merge_submit(state: AppState, req: Request) -> Response {
         "squash" => "squash",
         _ => "merge",
     };
-    match perform_merge(&ctx, &pr, method) {
+    match perform_merge(&state, &ctx, &pr, method) {
         Ok(new_commit) => {
             {
                 let conn = state.db.lock().unwrap();
@@ -2105,6 +2447,27 @@ pub(crate) fn attempt_auto_merge_ci(state: &AppState, pr_id: i64) {
 }
 
 fn attempt_auto_merge_inner(state: &AppState, pr_id: i64, ci_triggered: bool) {
+    // Refresh the materialized head of a cross-repository PR
+    // first, so the merge_check inside the job block reads the
+    // fork's current tip.
+    {
+        let snapshot = {
+            let conn = state.db.lock().unwrap();
+            db::pr_by_id(&conn, pr_id)
+                .ok()
+                .flatten()
+                .and_then(|pr| {
+                    db::repo_by_id(&conn, pr.repository_id)
+                        .ok()
+                        .flatten()
+                        .map(|repo| (pr, repo))
+                })
+        };
+        if let Some((pr, repo)) = snapshot {
+            let disk = state.config.repos_dir.join(&repo.disk_path);
+            let _ = pr_source_tip(state, &pr, &disk);
+        }
+    }
     struct Job {
         arm: db::AutoMergeArm,
         pr: PullRequest,
@@ -2178,7 +2541,21 @@ fn attempt_auto_merge_inner(state: &AppState, pr_id: i64, ci_triggered: bool) {
         }
         Job { arm, pr, project, disk, actor }
     };
-    match perform_merge_for(&job.disk, &job.pr, &job.arm.method, &job.actor) {
+    // Refresh the (possibly cross-repository) head before
+    // merging; merge_check inside the job block above already ran
+    // against the previously materialized ref, and the merge
+    // itself re-resolves the tip here.
+    let merge_result = match pr_source_tip(state, &job.pr, &job.disk) {
+        Some(tip) => perform_merge_for(
+            &job.disk,
+            &job.pr,
+            &job.arm.method,
+            &job.actor,
+            &tip,
+        ),
+        None => Err(MergeFail::Failed),
+    };
+    match merge_result {
         Ok(new_commit) => {
             {
                 let conn = state.db.lock().unwrap();
@@ -2292,17 +2669,16 @@ pub async fn pull_reviewer_remove(state: AppState, req: Request) -> Response {
 
 /// Delete the source branch of a merged PR. Every condition is
 /// re-checked here (the button on the detail page is only a hint):
-/// the PR must be merged, the branch must not be the repository
-/// default, and no other open PR may still use it as source or
-/// target.
+/// the PR must be merged, the branch must not be its home
+/// repository's default, and no other open PR may still use it as
+/// source or target. For a cross-repository PR the branch lives
+/// in the fork: the actor needs a writer role in the fork's
+/// project, and the deletion happens there.
 pub async fn pull_delete_branch_submit(state: AppState, req: Request) -> Response {
     let ctx = match load(&state, &req) {
         Ok(c) => c,
         Err(r) => return r,
     };
-    if !can_write(&ctx.role) {
-        return web::forbidden();
-    }
     let form = req.form();
     if !futsunushi::csrf_valid(&req.headers, &field(&form, "csrf_token")) {
         return web::forbidden();
@@ -2316,26 +2692,64 @@ pub async fn pull_delete_branch_submit(state: AppState, req: Request) -> Respons
     if pr.status != "merged" {
         return err("pulls.branch.error.not_merged");
     }
-    if pr.source_branch == ctx.repo.default_branch {
+    // Resolve the repository the source branch lives in.
+    let (disk, home_repo_id, home_default) = {
+        let conn = state.db.lock().unwrap();
+        match db::pr_head_repo(&conn, pr.id).ok().flatten() {
+            Some(h) => {
+                let role = db::member_role(&conn, h.project_id, &ctx.user)
+                    .ok()
+                    .flatten()
+                    .unwrap_or_default();
+                if !can_write(&role) {
+                    return web::forbidden();
+                }
+                (
+                    state.config.repos_dir.join(&h.disk_path),
+                    h.id,
+                    h.default_branch.clone(),
+                )
+            }
+            None => {
+                if !can_write(&ctx.role) {
+                    return web::forbidden();
+                }
+                (ctx.disk.clone(), ctx.repo.id, ctx.repo.default_branch.clone())
+            }
+        }
+    };
+    if pr.source_branch == home_default {
         return err("pulls.branch.error.default");
     }
-    if git_ops::branch_tip(&ctx.disk, &pr.source_branch).is_none() {
+    if git_ops::branch_tip(&disk, &pr.source_branch).is_none() {
         // Already gone (update-ref -d would silently succeed).
         return err("pulls.branch.error.failed");
     }
     {
         let conn = state.db.lock().unwrap();
-        let open = db::list_pull_requests(&conn, ctx.repo.id, Some("open"))
-            .unwrap_or_default();
-        let in_use = open.iter().any(|o| {
-            o.id != pr.id
-                && (o.source_branch == pr.source_branch || o.target_branch == pr.source_branch)
+        let mut candidates =
+            db::list_pull_requests(&conn, ctx.repo.id, Some("open")).unwrap_or_default();
+        if home_repo_id != ctx.repo.id {
+            candidates.extend(
+                db::list_pull_requests(&conn, home_repo_id, Some("open"))
+                    .unwrap_or_default(),
+            );
+        }
+        let in_use = candidates.iter().any(|o| {
+            if o.id == pr.id {
+                return false;
+            }
+            let o_head = db::pr_head_repo_id(&conn, o.id).ok().flatten();
+            let source_home = o_head.unwrap_or(o.repository_id);
+            (source_home == home_repo_id && o.source_branch == pr.source_branch)
+                || (o.repository_id == home_repo_id
+                    && o.target_branch == pr.source_branch)
         });
         if in_use {
             return err("pulls.branch.error.in_use");
         }
     }
-    match git_ops::delete_branch(&ctx.disk, &pr.source_branch) {
+    match git_ops::delete_branch(&disk, &pr.source_branch) {
         Ok(()) => web::redirect(&pr_url(&ctx, pr.number)),
         Err(_) => err("pulls.branch.error.failed"),
     }

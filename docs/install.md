@@ -71,6 +71,14 @@ sudo ./install.sh install \
 5. 環境ファイル `okuninushi.env`（600、`OKUNINUSHI_ALLOW_REGISTRATION=0`
    を含む）を置く。初回だけ管理者作成用の
    `OKUNINUSHI_ADMIN_USER` / `OKUNINUSHI_ADMIN_PASSWORD` を含める。
+   あわせて、機械のタイムゾーン（`timedatectl`、無ければ
+   `/etc/localtime` のリンク先）を `OKUNINUSHI_TIMEZONE` の初期値
+   として書く（妥当な文字種でない値は書かない）。これはサイト
+   既定タイムゾーンの初期値にすぎず、後から管理画面
+   `/admin/site` のサイト設定で変更できる（サイト設定が優先
+   される）。再インストール・更新で環境ファイルを作り直すとき
+   も、既存ファイルに `OKUNINUSHI_TIMEZONE` があればその値を
+   引き継ぎ、機械の値で戻すことはしない。
 6. systemd ユニット 3 本＋バックアップ timer を置く
    （置く前に `systemd-analyze verify`、`systemctl enable` まで）。
 7. ufw がある場合のみ、アプリのポートを `--allow-cidr` の LAN と

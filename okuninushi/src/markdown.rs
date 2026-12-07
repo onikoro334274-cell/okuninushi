@@ -371,7 +371,11 @@ fn render_impl(src: &str, ctx: Option<&LinkCtx>, heading_ids: bool) -> String {
         }
     };
 
-    for line in src.lines() {
+    let lines: Vec<&str> = src.lines().collect();
+    let mut idx = 0usize;
+    while idx < lines.len() {
+        let line = lines[idx];
+        idx += 1;
         let trimmed = line.trim_end();
         if trimmed.trim_start().starts_with("```") {
             if in_code {
@@ -452,6 +456,18 @@ fn render_impl(src: &str, ctx: Option<&LinkCtx>, heading_ids: bool) -> String {
             out.push_str(&format!("<li>{}</li>", render_inline(rest, ctx)));
             continue;
         }
+        // GFM table: a line containing '|' directly followed by a
+        // delimiter row (`---`, `:--`, `--:`, `:-:` cells). The
+        // table interrupts a paragraph, as on GitHub.
+        if t.contains('|') {
+            if let Some((html, consumed)) = parse_table(&lines, idx - 1, ctx) {
+                flush_para(&mut out, &mut para);
+                close_list(&mut out, &mut list);
+                out.push_str(&html);
+                idx += consumed - 1;
+                continue;
+            }
+        }
         close_list(&mut out, &mut list);
         para.push(render_inline(t, ctx));
     }
@@ -472,6 +488,125 @@ fn ordered_item(t: &str) -> Option<&str> {
     } else {
         None
     }
+}
+
+// ---------------------------------------------------------------- GFM tables
+
+/// Split one table row into cell texts. One leading and one
+/// trailing decorative pipe are dropped; `\|` is a literal pipe and
+/// pipes inside `code spans` do not delimit. Cell texts are
+/// trimmed, as in GFM.
+fn split_cells(line: &str) -> Vec<String> {
+    let chars: Vec<char> = line.trim().chars().collect();
+    let mut start = 0usize;
+    let mut end = chars.len();
+    if start < end && chars[start] == '|' {
+        start += 1;
+    }
+    if end > start && chars[end - 1] == '|' && (end < 2 || chars[end - 2] != '\\') {
+        end -= 1;
+    }
+    let mut cells = Vec::new();
+    let mut cur = String::new();
+    let mut in_code = false;
+    let mut i = start;
+    while i < end {
+        let c = chars[i];
+        if c == '\\' && i + 1 < end && chars[i + 1] == '|' {
+            cur.push('|');
+            i += 2;
+            continue;
+        }
+        if c == '`' {
+            in_code = !in_code;
+            cur.push(c);
+            i += 1;
+            continue;
+        }
+        if c == '|' && !in_code {
+            cells.push(cur.trim().to_string());
+            cur = String::new();
+            i += 1;
+            continue;
+        }
+        cur.push(c);
+        i += 1;
+    }
+    cells.push(cur.trim().to_string());
+    cells
+}
+
+/// One delimiter cell (`---`, `:---`, `---:`, `:---:`) -> alignment
+/// class suffix; None when the cell is not a valid delimiter.
+fn delimiter_align(cell: &str) -> Option<Option<&'static str>> {
+    let c = cell.trim();
+    let left = c.starts_with(':');
+    let right = c.ends_with(':');
+    let core = c.trim_matches(':');
+    if core.is_empty() || !core.chars().all(|ch| ch == '-') {
+        return None;
+    }
+    Some(match (left, right) {
+        (true, true) => Some("ta-center"),
+        (false, true) => Some("ta-right"),
+        (true, false) => Some("ta-left"),
+        (false, false) => None,
+    })
+}
+
+/// Try to parse a GFM table starting at `lines[start]` (the header
+/// row): the next line must be a delimiter row with the same number
+/// of cells, and the following non-blank lines containing '|' are
+/// the body rows. Returns the rendered HTML and the number of
+/// source lines consumed, or None when this is not a table (the
+/// caller then treats the header line as plain paragraph text).
+fn parse_table(
+    lines: &[&str],
+    start: usize,
+    ctx: Option<&LinkCtx>,
+) -> Option<(String, usize)> {
+    let delim_line = lines.get(start + 1)?;
+    if !delim_line.contains('-') {
+        return None;
+    }
+    let header = split_cells(lines[start]);
+    let delims = split_cells(delim_line);
+    if header.len() != delims.len() || header.is_empty() {
+        return None;
+    }
+    let mut aligns: Vec<Option<&'static str>> = Vec::new();
+    for d in &delims {
+        aligns.push(delimiter_align(d)?);
+    }
+    let cols = header.len();
+    let cell = |tag: &str, align: Option<&str>, text: &str| -> String {
+        let class = align.map(|a| format!(" class=\"{a}\"")).unwrap_or_default();
+        format!("<{tag}{class}>{}</{tag}>", render_inline(text, ctx))
+    };
+    let mut html = String::from("<div class=\"tbl-wrap\"><table class=\"md-table\"><thead><tr>");
+    for (i, h) in header.iter().enumerate() {
+        html.push_str(&cell("th", aligns[i], h));
+    }
+    html.push_str("</tr></thead><tbody>");
+    let mut consumed = 2usize;
+    let mut row_idx = start + 2;
+    while row_idx < lines.len() {
+        let t = lines[row_idx].trim();
+        if t.is_empty() || !t.contains('|') {
+            break;
+        }
+        let mut cells = split_cells(lines[row_idx]);
+        cells.resize(cols, String::new());
+        html.push_str("<tr>");
+        for (i, c) in cells.iter().enumerate() {
+            html.push_str(&cell("td", aligns[i], c));
+        }
+        html.push_str("</tr>");
+        consumed += 1;
+        row_idx += 1;
+    }
+    html.push_str("</tbody></table></div>");
+    Some((html, consumed))
 }
 
 // ---------------------------------------------------------------- tests
@@ -600,6 +735,68 @@ mod tests {
         let out = render_markdown("![[img.png]]");
         assert!(out.contains("![[img.png]]"), "out: {out}");
         assert!(!out.contains("<img"), "out: {out}");
+    }
+
+    #[test]
+    fn gfm_table_renders_header_and_rows() {
+        let src = "| 機能 | 操作 | 出力先 |\n| --- | --- | --- |\n| 音声 | F1 | waveOut |\n| 録画 | F3 | GIF |";
+        let out = render_markdown(src);
+        assert!(out.contains("<table class=\"md-table\">"), "out: {out}");
+        assert!(out.contains("<th>機能</th>"), "out: {out}");
+        assert!(out.contains("<td>waveOut</td>"), "out: {out}");
+        assert!(out.contains("<td>GIF</td>"), "out: {out}");
+        assert!(!out.contains("| ---"), "out: {out}");
+    }
+
+    #[test]
+    fn gfm_table_alignment_classes() {
+        let src = "| a | b | c | d |\n| :--- | :---: | ---: | --- |\n| 1 | 2 | 3 | 4 |";
+        let out = render_markdown(src);
+        assert!(out.contains("<th class=\"ta-left\">a</th>"), "out: {out}");
+        assert!(out.contains("<th class=\"ta-center\">b</th>"), "out: {out}");
+        assert!(out.contains("<th class=\"ta-right\">c</th>"), "out: {out}");
+        assert!(out.contains("<th>d</th>"), "out: {out}");
+        assert!(out.contains("<td class=\"ta-right\">3</td>"), "out: {out}");
+    }
+
+    #[test]
+    fn gfm_table_inline_markup_escaped_pipe_and_code_pipe() {
+        let src = "| 項目 | 例 |\n| --- | --- |\n| **太字** と `a|b` | x \\| y |";
+        let out = render_markdown(src);
+        assert!(out.contains("<strong>太字</strong>"), "out: {out}");
+        assert!(out.contains("<code>a|b</code>"), "out: {out}");
+        assert!(out.contains("<td>x | y</td>"), "out: {out}");
+    }
+
+    #[test]
+    fn gfm_table_pads_and_truncates_rows() {
+        let src = "| a | b |\n| --- | --- |\n| 1 |\n| 1 | 2 | 3 |";
+        let out = render_markdown(src);
+        assert!(out.contains("<tr><td>1</td><td></td></tr>"), "out: {out}");
+        assert!(out.contains("<tr><td>1</td><td>2</td></tr>"), "out: {out}");
+    }
+
+    #[test]
+    fn non_table_pipes_stay_paragraphs() {
+        // No delimiter row: not a table.
+        let out = render_markdown("a | b\nc | d");
+        assert!(!out.contains("<table"), "out: {out}");
+        assert!(out.contains("<p>a | b<br>c | d</p>"), "out: {out}");
+        // Delimiter cell count must match the header.
+        let out = render_markdown("| a | b |\n| --- |\n| 1 | 2 |");
+        assert!(!out.contains("<table"), "out: {out}");
+        // A delimiter row alone is just text.
+        let out = render_markdown("| --- | --- |");
+        assert!(!out.contains("<table"), "out: {out}");
+    }
+
+    #[test]
+    fn gfm_table_without_outer_pipes_and_after_paragraph() {
+        let src = "説明文\n\na | b\n--- | ---\n1 | 2";
+        let out = render_markdown(src);
+        assert!(out.contains("<p>説明文</p>"), "out: {out}");
+        assert!(out.contains("<th>a</th>"), "out: {out}");
+        assert!(out.contains("<td>2</td>"), "out: {out}");
     }
 
     #[test]

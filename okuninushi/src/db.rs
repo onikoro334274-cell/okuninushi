@@ -604,6 +604,29 @@ const MAIL_DELIVERIES: Cols = &[
     ("user_id", I), ("recipient", T), ("subject", T), ("status", T),
     ("error", T), ("created_at", I), ("finished_at", I),
 ];
+// Repository move redirects: where a repository
+// went when `repo-move` relocated it, so the old project URL can
+// guide callers to the new one. Rows are keyed by the OLD
+// (project key, repo name) pair; readers always resolve the real
+// repository first, so a new repository created at the old address
+// silently shadows the redirect.
+const REPO_REDIRECTS: Cols = &[
+    ("old_key", T), ("repo_name", T), ("new_key", T), ("moved_at", I),
+];
+// Fork relations: one row per fork, pointing at the repository it
+// was forked FROM. The parent's own row (when it is itself a fork)
+// forms the chain to the network root. Kept in a side table
+// because Omoikane columns are fixed at creation; deleting either
+// repository leaves a dangling row that readers resolve to
+// "no source" (the fork simply becomes a root).
+const REPO_FORKS: Cols = &[
+    ("repo_id", I), ("source_repo_id", I), ("created_by", I), ("created_at", I),
+];
+// Cross-repository pull requests: the head repository of a PR
+// whose source branch lives outside the PR's own repository.
+// Absence of a row means the classic same-repository PR, so
+// pre-existing PRs behave exactly as before.
+const PR_HEADS: Cols = &[("pr_id", I), ("head_repo_id", I)];
 const BLOB_COMMENTS: Cols = &[
     ("repo_id", I), ("commit_sha", T), ("path", T), ("line", I),
     ("user_id", I), ("body", T), ("created_at", I),
@@ -680,6 +703,9 @@ const ALL_TABLES: &[(&str, Cols)] = &[
     ("milestones", MILESTONES),
     ("issue_milestones", ISSUE_MILESTONES),
     ("mail_deliveries", MAIL_DELIVERIES),
+    ("repo_redirects", REPO_REDIRECTS),
+    ("repo_forks", REPO_FORKS),
+    ("pr_heads", PR_HEADS),
     ("blob_comments", BLOB_COMMENTS),
     ("ci_artifacts", CI_ARTIFACTS),
     ("schema_meta", SCHEMA_META),
@@ -718,6 +744,7 @@ const SCHEMA_STEPS: &[&str] = &[
     "0024_ci_artifacts",
     "0025_user_timezones",
     "0026_password_change_required",
+    "0027_repo_redirects_and_forks",
 ];
 
 pub fn open_db(path: &Path) -> Result<Connection> {
@@ -1331,6 +1358,15 @@ pub fn project_by_id(conn: &Connection, id: i64) -> Result<Option<Project>> {
     Ok(get_row(conn, "projects", id)?.map(|r| row_to_project(&r)))
 }
 
+/// The project's creation time (unix seconds). The `Project`
+/// struct does not carry it; the migration export needs it for
+/// project.json's `created_at`.
+pub fn project_created_at(conn: &Connection, project_id: i64) -> Result<i64> {
+    Ok(get_row(conn, "projects", project_id)?
+        .map(|r| gi(&r, PROJECTS, "created_at"))
+        .unwrap_or(0))
+}
+
 pub fn projects_for_user(conn: &Connection, user_id: i64, is_admin: bool) -> Result<Vec<Project>> {
     let member_of: HashSet<i64> = scan(conn, "project_members")?
         .iter()
@@ -1467,6 +1503,231 @@ pub fn repo_by_name(conn: &Connection, project_id: i64, name: &str) -> Result<Op
 
 pub fn repo_by_id(conn: &Connection, id: i64) -> Result<Option<Repository>> {
     Ok(get_row(conn, "repositories", id)?.map(|r| row_to_repo(&r)))
+}
+
+/// Move a repository to another project (repo-move CLI).
+///
+/// Schema survey of `ALL_TABLES` for repo / project references:
+/// - Keyed by the repository's rowid, so they follow automatically
+///   (the rowid does not change): `pull_requests.repository_id`,
+///   `issue_commits.repository_id`, `repo_merge_rules.repository_id`,
+///   `repo_branch_protection.repository_id`,
+///   `ci_repo_settings.repo_id`, `maintenance_log.repo_id` and
+///   `blob_comments.repo_id`. Tables keyed by a pull request
+///   (`pr_comments`, `pr_issue_links`, ...) or by a pipeline
+///   (`ci_jobs`, `ci_artifacts`, `ci_failure_issues`) follow through
+///   their parent row the same way.
+/// - `ci_pipelines` carries BOTH `project_id` and `repo_id`: the
+///   rows belonging to this repository are re-pointed at the
+///   destination project here (their count is returned).
+/// - Project-only tables stay with the source project and do NOT
+///   move: `webhooks` / `webhook_deliveries`, `ci_variables`,
+///   `project_plugins` / `plugin_settings` / `plugin_deliveries` /
+///   `plugin_audit`, `issue_transition_rules`,
+///   `automation_settings`, `pr_templates`, `ci_runner_projects`,
+///   `milestones`, `kb_*`, `wiki_pages`, `issues` and the rest.
+///
+/// The repository row and every pipeline re-point run in a single
+/// Omoikane batch (one append + fsync, applied atomically at
+/// replay), so a crash cannot leave a half-moved repository in the
+/// database. The caller moves the on-disk directory first and rolls
+/// it back when this returns an error.
+pub fn move_repository(
+    conn: &Connection,
+    repo_id: i64,
+    dest_project_id: i64,
+    new_disk_path: &str,
+) -> Result<usize> {
+    let pipeline_ids: Vec<i64> = scan(conn, "ci_pipelines")?
+        .iter()
+        .filter(|r| gi(r, CI_PIPELINES, "repo_id") == repo_id)
+        .map(|r| r.rowid as i64)
+        .collect();
+    let count = pipeline_ids.len();
+    batch(conn, |b| {
+        patch_b(b, "repositories", repo_id, &[
+            ("project_id", vi(dest_project_id)),
+            ("disk_path", vt(new_disk_path)),
+        ])?;
+        for pid in &pipeline_ids {
+            patch_b(b, "ci_pipelines", *pid, &[
+                ("project_id", vi(dest_project_id)),
+            ])?;
+        }
+        Ok(())
+    })?;
+    Ok(count)
+}
+
+/// Record where a repository went in a `repo-move`, so the old
+/// project URL can guide callers to the new one.
+/// Chains collapse: rows that pointed at the source project for
+/// this repository name are re-pointed at the destination, and a
+/// stale row whose old address IS the destination is dropped (that
+/// address is a live repository again). Readers resolve the real
+/// repository first, so recording is the only write needed.
+pub fn record_repo_redirect(
+    conn: &Connection,
+    old_key: &str,
+    repo_name: &str,
+    new_key: &str,
+) -> Result<()> {
+    for row in scan(conn, "repo_redirects")? {
+        let id = row.rowid as i64;
+        let row_name = gs(&row, REPO_REDIRECTS, "repo_name");
+        if row_name != repo_name {
+            continue;
+        }
+        let row_old = gs(&row, REPO_REDIRECTS, "old_key");
+        let row_new = gs(&row, REPO_REDIRECTS, "new_key");
+        if row_old == new_key {
+            del(conn, "repo_redirects", id)?;
+        } else if row_old == old_key {
+            patch(conn, "repo_redirects", id, &[
+                ("new_key", vt(new_key)),
+                ("moved_at", vi(now_unix())),
+            ])?;
+        } else if row_new == old_key {
+            patch(conn, "repo_redirects", id, &[
+                ("new_key", vt(new_key)),
+                ("moved_at", vi(now_unix())),
+            ])?;
+        }
+    }
+    if find_one(conn, "repo_redirects", |r| {
+        gs(r, REPO_REDIRECTS, "old_key") == old_key
+            && gs(r, REPO_REDIRECTS, "repo_name") == repo_name
+    })?
+    .is_none()
+    {
+        ins(conn, "repo_redirects", REPO_REDIRECTS, &[
+            ("old_key", vt(old_key)),
+            ("repo_name", vt(repo_name)),
+            ("new_key", vt(new_key)),
+            ("moved_at", vi(now_unix())),
+        ])?;
+    }
+    Ok(())
+}
+
+/// The project key a repository moved to, when a redirect was
+/// recorded for its old (project key, name) address.
+pub fn repo_redirect_target(
+    conn: &Connection,
+    old_key: &str,
+    repo_name: &str,
+) -> Result<Option<String>> {
+    Ok(find_one(conn, "repo_redirects", |r| {
+        gs(r, REPO_REDIRECTS, "old_key") == old_key
+            && gs(r, REPO_REDIRECTS, "repo_name") == repo_name
+    })?
+    .map(|r| gs(&r, REPO_REDIRECTS, "new_key")))
+}
+
+// ---------- forks ----------
+
+/// Record a fork relation: `repo_id` was forked from
+/// `source_repo_id`. One row per fork.
+pub fn record_fork(
+    conn: &Connection,
+    repo_id: i64,
+    source_repo_id: i64,
+    created_by: i64,
+) -> Result<()> {
+    ins(conn, "repo_forks", REPO_FORKS, &[
+        ("repo_id", vi(repo_id)),
+        ("source_repo_id", vi(source_repo_id)),
+        ("created_by", vi(created_by)),
+        ("created_at", vi(now_unix())),
+    ])?;
+    Ok(())
+}
+
+/// The repository this one was forked from, if any. A source that
+/// has since been deleted resolves to None (the fork is a root).
+pub fn fork_source(conn: &Connection, repo_id: i64) -> Result<Option<Repository>> {
+    let row = find_one(conn, "repo_forks", |r| gi(r, REPO_FORKS, "repo_id") == repo_id)?;
+    match row {
+        None => Ok(None),
+        Some(r) => repo_by_id(conn, gi(&r, REPO_FORKS, "source_repo_id")),
+    }
+}
+
+/// The source repository id recorded for a fork, even when the
+/// source row itself is gone (used to walk the fork chain).
+pub fn fork_source_id(conn: &Connection, repo_id: i64) -> Result<Option<i64>> {
+    Ok(find_one(conn, "repo_forks", |r| {
+        gi(r, REPO_FORKS, "repo_id") == repo_id
+    })?
+    .map(|r| gi(&r, REPO_FORKS, "source_repo_id")))
+}
+
+/// All direct forks of a repository, oldest first.
+pub fn forks_of(conn: &Connection, source_repo_id: i64) -> Result<Vec<Repository>> {
+    let mut ids: Vec<i64> = scan(conn, "repo_forks")?
+        .iter()
+        .filter(|r| gi(r, REPO_FORKS, "source_repo_id") == source_repo_id)
+        .map(|r| gi(r, REPO_FORKS, "repo_id"))
+        .collect();
+    ids.sort_unstable();
+    let mut out = Vec::new();
+    for id in ids {
+        if let Some(repo) = repo_by_id(conn, id)? {
+            out.push(repo);
+        }
+    }
+    Ok(out)
+}
+
+/// The root of a repository's fork network: follow the fork
+/// chain upwards (cycle-safe, depth-capped). A repository that is
+/// not a fork is its own root.
+pub fn fork_root_id(conn: &Connection, repo_id: i64) -> Result<i64> {
+    let mut current = repo_id;
+    for _ in 0..32 {
+        match fork_source_id(conn, current)? {
+            Some(parent) if parent != current => current = parent,
+            _ => break,
+        }
+    }
+    Ok(current)
+}
+
+/// Whether two repositories belong to the same fork network
+/// (share a root). Unrelated repositories are never in one
+/// network unless one is the other's ancestor by forking.
+pub fn same_fork_network(conn: &Connection, a: i64, b: i64) -> Result<bool> {
+    if a == b {
+        return Ok(true);
+    }
+    Ok(fork_root_id(conn, a)? == fork_root_id(conn, b)?)
+}
+
+// ---------- pull request head repositories (cross-repo PRs) ----------
+
+/// Record the head repository of a cross-repository PR.
+pub fn set_pr_head_repo(conn: &Connection, pr_id: i64, head_repo_id: i64) -> Result<()> {
+    ins(conn, "pr_heads", PR_HEADS, &[
+        ("pr_id", vi(pr_id)),
+        ("head_repo_id", vi(head_repo_id)),
+    ])?;
+    Ok(())
+}
+
+/// The head repository of a PR, or None for a same-repository PR.
+pub fn pr_head_repo(conn: &Connection, pr_id: i64) -> Result<Option<Repository>> {
+    let row = find_one(conn, "pr_heads", |r| gi(r, PR_HEADS, "pr_id") == pr_id)?;
+    match row {
+        None => Ok(None),
+        Some(r) => repo_by_id(conn, gi(&r, PR_HEADS, "head_repo_id")),
+    }
+}
+
+/// The head repository id recorded for a PR (kept even if the
+/// repository row is gone).
+pub fn pr_head_repo_id(conn: &Connection, pr_id: i64) -> Result<Option<i64>> {
+    Ok(find_one(conn, "pr_heads", |r| gi(r, PR_HEADS, "pr_id") == pr_id)?
+        .map(|r| gi(&r, PR_HEADS, "head_repo_id")))
 }
 
 // ---------- issues ----------
@@ -1874,6 +2135,79 @@ pub fn list_journals(conn: &Connection, issue_id: i64) -> Result<Vec<Journal>> {
         .collect())
 }
 
+pub fn journal_by_id(conn: &Connection, id: i64) -> Result<Option<Journal>> {
+    Ok(get_row(conn, "journals", id)?.map(|r| row_to_journal(&r)))
+}
+
+/// Tombstone a journal's note (comment): the row is never removed,
+/// so the change history (and the audit trail) survives. The comment
+/// is cleared to NULL and `record_line` — a caller-rendered,
+/// already-localized line describing who deleted whose note and
+/// when — is appended to the details (on its own line when details
+/// already exist). Returns true when a note was actually deleted,
+/// false when the journal was already a tombstone (no note, or an
+/// empty one), in which case nothing is changed.
+pub fn delete_journal_note(
+    conn: &Connection,
+    journal: &Journal,
+    record_line: &str,
+) -> Result<bool> {
+    let has_note = journal
+        .comment
+        .as_deref()
+        .map(|c| !c.trim().is_empty())
+        .unwrap_or(false);
+    if !has_note {
+        return Ok(false);
+    }
+    let details = if journal.details.is_empty() {
+        record_line.to_string()
+    } else {
+        format!("{}\n{}", journal.details, record_line)
+    };
+    patch(conn, "journals", journal.id, &[
+        ("comment", vot(None)),
+        ("details", vt(&details)),
+    ])?;
+    Ok(true)
+}
+
+/// Replace a journal's note body. Only the comment changes; the
+/// details and the original `created_at` are left untouched.
+pub fn update_journal_note(conn: &Connection, journal_id: i64, body: &str) -> Result<()> {
+    patch(conn, "journals", journal_id, &[("comment", vot(Some(body)))])
+}
+
+/// Find a recent note by the same author on the same issue with the
+/// exact same body, written within `window_secs` of now. Used as a
+/// double-submit guard: a note re-posted inside the window is
+/// treated as the same submission, not a new one. An empty body
+/// never matches (command-only comments record no note at all).
+pub fn find_recent_duplicate_note(
+    conn: &Connection,
+    issue_id: i64,
+    user_id: i64,
+    body: &str,
+    window_secs: i64,
+) -> Result<Option<i64>> {
+    if body.is_empty() {
+        return Ok(None);
+    }
+    let since = now_unix() - window_secs;
+    let found = scan(conn, "journals")?
+        .iter()
+        .map(row_to_journal)
+        .filter(|j| {
+            j.issue_id == issue_id
+                && j.user_id == user_id
+                && j.created_at >= since
+                && j.comment.as_deref() == Some(body)
+        })
+        .map(|j| j.id)
+        .max();
+    Ok(found)
+}
+
 // ---------- issue <-> commit links ----------
 
 /// Link a commit to an issue. Returns true if the link is new.
@@ -1899,24 +2233,47 @@ pub fn link_issue_commit(
     Ok(true)
 }
 
-/// (repository name, commit hash) pairs linked to an issue.
+/// (owning project key, repository name, commit hash) triples
+/// linked to an issue. The project key is the repository's CURRENT
+/// owning project — not the issue's project — so the links stay
+/// valid when a repository is moved to another project
+/// (`repo-move`) while its issues stay behind.
 pub fn issue_commit_links(
     conn: &Connection,
     issue_id: i64,
-) -> Result<Vec<(String, String)>> {
-    let repos: std::collections::HashMap<i64, String> = scan(conn, "repositories")?
+) -> Result<Vec<(String, String, String)>> {
+    let project_keys: std::collections::HashMap<i64, String> = scan(conn, "projects")?
         .into_iter()
-        .map(|r| (r.rowid as i64, gs(&r, REPOSITORIES, "name")))
+        .map(|r| (r.rowid as i64, gs(&r, PROJECTS, "key")))
         .collect();
-    let mut out: Vec<(String, String)> = Vec::new();
+    let repos: std::collections::HashMap<i64, (String, String)> = scan(conn, "repositories")?
+        .into_iter()
+        .map(|r| {
+            (
+                r.rowid as i64,
+                (
+                    project_keys
+                        .get(&gi(&r, REPOSITORIES, "project_id"))
+                        .cloned()
+                        .unwrap_or_default(),
+                    gs(&r, REPOSITORIES, "name"),
+                ),
+            )
+        })
+        .collect();
+    let mut out: Vec<(String, String, String)> = Vec::new();
     for r in scan(conn, "issue_commits")? {
         if gi(&r, ISSUE_COMMITS, "issue_id") == issue_id {
-            if let Some(name) = repos.get(&gi(&r, ISSUE_COMMITS, "repository_id")) {
-                out.push((name.clone(), gs(&r, ISSUE_COMMITS, "commit_hash")));
+            if let Some((key, name)) = repos.get(&gi(&r, ISSUE_COMMITS, "repository_id")) {
+                out.push((
+                    key.clone(),
+                    name.clone(),
+                    gs(&r, ISSUE_COMMITS, "commit_hash"),
+                ));
             }
         }
     }
-    out.sort_by(|a, b| a.1.cmp(&b.1));
+    out.sort_by(|a, b| a.2.cmp(&b.2));
     Ok(out)
 }
 
@@ -3222,13 +3579,51 @@ pub fn open_pr_exists(
     source_branch: &str,
     target_branch: &str,
 ) -> Result<bool> {
-    Ok(find_one(conn, "pull_requests", |r| {
-        gi(r, PULL_REQUESTS, "repository_id") == repository_id
-            && gs(r, PULL_REQUESTS, "source_branch") == source_branch
-            && gs(r, PULL_REQUESTS, "target_branch") == target_branch
-            && gs(r, PULL_REQUESTS, "status") == "open"
-    })?
-    .is_some())
+    let candidates: Vec<i64> = scan(conn, "pull_requests")?
+        .iter()
+        .filter(|r| {
+            gi(r, PULL_REQUESTS, "repository_id") == repository_id
+                && gs(r, PULL_REQUESTS, "source_branch") == source_branch
+                && gs(r, PULL_REQUESTS, "target_branch") == target_branch
+                && gs(r, PULL_REQUESTS, "status") == "open"
+        })
+        .map(|r| r.rowid as i64)
+        .collect();
+    // Only same-repository PRs count here: a cross-repository PR
+    // from a fork may legitimately use the same branch names.
+    for id in candidates {
+        if pr_head_repo_id(conn, id)?.is_none() {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
+/// Whether an open cross-repository PR from `head_repo_id` with
+/// the same source/target branches already exists on a repository.
+pub fn open_cross_pr_exists(
+    conn: &Connection,
+    repository_id: i64,
+    head_repo_id: i64,
+    source_branch: &str,
+    target_branch: &str,
+) -> Result<bool> {
+    let candidates: Vec<i64> = scan(conn, "pull_requests")?
+        .iter()
+        .filter(|r| {
+            gi(r, PULL_REQUESTS, "repository_id") == repository_id
+                && gs(r, PULL_REQUESTS, "source_branch") == source_branch
+                && gs(r, PULL_REQUESTS, "target_branch") == target_branch
+                && gs(r, PULL_REQUESTS, "status") == "open"
+        })
+        .map(|r| r.rowid as i64)
+        .collect();
+    for id in candidates {
+        if pr_head_repo_id(conn, id)? == Some(head_repo_id) {
+            return Ok(true);
+        }
+    }
+    Ok(false)
 }
 
 pub fn set_pr_status(conn: &Connection, pr_id: i64, status: &str) -> Result<()> {
@@ -3325,21 +3720,42 @@ pub fn issues_for_pr(conn: &Connection, pr_id: i64) -> Result<Vec<Issue>> {
 pub fn prs_for_issue(
     conn: &Connection,
     issue_id: i64,
-) -> Result<Vec<(String, i64, String, String)>> {
-    let repos: std::collections::HashMap<i64, String> = scan(conn, "repositories")?
+) -> Result<Vec<(String, String, i64, String, String)>> {
+    // (owning project key, repository name) per repository, like
+    // `issue_commit_links`: the key follows a `repo-move`, the
+    // issue's own project key would go stale.
+    let project_keys: std::collections::HashMap<i64, String> = scan(conn, "projects")?
         .into_iter()
-        .map(|r| (r.rowid as i64, gs(&r, REPOSITORIES, "name")))
+        .map(|r| (r.rowid as i64, gs(&r, PROJECTS, "key")))
         .collect();
-    let mut out: Vec<(String, i64, String, String)> = Vec::new();
+    let repos: std::collections::HashMap<i64, (String, String)> = scan(conn, "repositories")?
+        .into_iter()
+        .map(|r| {
+            (
+                r.rowid as i64,
+                (
+                    project_keys
+                        .get(&gi(&r, REPOSITORIES, "project_id"))
+                        .cloned()
+                        .unwrap_or_default(),
+                    gs(&r, REPOSITORIES, "name"),
+                ),
+            )
+        })
+        .collect();
+    let mut out: Vec<(String, String, i64, String, String)> = Vec::new();
     for r in scan(conn, "pr_issue_links")? {
         if gi(&r, PR_ISSUE_LINKS, "issue_id") == issue_id {
             if let Some(pr) = pr_by_id(conn, gi(&r, PR_ISSUE_LINKS, "pr_id"))? {
-                let repo_name = repos.get(&pr.repository_id).cloned().unwrap_or_default();
-                out.push((repo_name, pr.number, pr.title.clone(), pr.status.clone()));
+                let (key, repo_name) = repos
+                    .get(&pr.repository_id)
+                    .cloned()
+                    .unwrap_or_default();
+                out.push((key, repo_name, pr.number, pr.title.clone(), pr.status.clone()));
             }
         }
     }
-    out.sort_by(|a, b| a.1.cmp(&b.1));
+    out.sort_by(|a, b| a.2.cmp(&b.2));
     Ok(out)
 }
 
@@ -4234,7 +4650,19 @@ pub fn merge_check(
     // that never adopted CI cannot deadlock itself by flipping the
     // setting, and an `error` pipeline counts as not-success.
     if ci_required(conn, pr.repository_id)? {
-        if let Some(head) = crate::git_ops::branch_tip(repo_disk, &pr.source_branch) {
+        // Cross-repository PRs read their head from the ref
+        // materialized in the target repository by the caller
+        // (refs/pull-heads/<id>); the pull_request pipeline that
+        // gates them is recorded on the target repository, like
+        // same-repository PRs.
+        let head_sha = match pr_head_repo_id(conn, pr.id)? {
+            Some(_) => crate::git_ops::ref_tip(
+                repo_disk,
+                &format!("refs/pull-heads/{}", pr.id),
+            ),
+            None => crate::git_ops::branch_tip(repo_disk, &pr.source_branch),
+        };
+        if let Some(head) = head_sha {
             let has_config =
                 crate::hayatama::read_config_blob(repo_disk, &head).is_ok();
             if has_config {
@@ -4931,6 +5359,44 @@ pub fn list_ci_jobs(conn: &Connection, pipeline_id: i64) -> Result<Vec<CiJob>> {
     Ok(out)
 }
 
+/// Every pipeline of one project across its repositories, newest
+/// first (by creation; pipeline numbers are per-repository, so the
+/// project view orders by row id). Backs the project-level pipeline
+/// page (DESIGN.md 5.41).
+pub fn list_ci_pipelines_for_project(
+    conn: &Connection,
+    project_id: i64,
+    limit: usize,
+) -> Result<Vec<CiPipeline>> {
+    let mut out: Vec<CiPipeline> = scan(conn, "ci_pipelines")?
+        .iter()
+        .filter(|r| gi(r, CI_PIPELINES, "project_id") == project_id)
+        .map(row_to_ci_pipeline)
+        .collect();
+    out.sort_by(|a, b| b.id.cmp(&a.id));
+    out.truncate(limit);
+    Ok(out)
+}
+
+/// The most recently created jobs one runner has claimed, newest
+/// first. Backs the per-runner recent-jobs list on the admin
+/// runners page (DESIGN.md 5.41). Jobs never claimed (runner_id 0)
+/// belong to no runner and are not returned here.
+pub fn list_recent_ci_jobs_for_runner(
+    conn: &Connection,
+    runner_id: i64,
+    limit: usize,
+) -> Result<Vec<CiJob>> {
+    let mut out: Vec<CiJob> = scan(conn, "ci_jobs")?
+        .iter()
+        .filter(|r| gi(r, CI_JOBS, "runner_id") == runner_id && runner_id > 0)
+        .map(row_to_ci_job)
+        .collect();
+    out.sort_by(|a, b| b.id.cmp(&a.id));
+    out.truncate(limit);
+    Ok(out)
+}
+
 pub fn ci_job_by_id(conn: &Connection, id: i64) -> Result<Option<CiJob>> {
     let row = find_one(conn, "ci_jobs", |r| r.rowid as i64 == id)?;
     Ok(row.as_ref().map(row_to_ci_job))
@@ -5445,6 +5911,7 @@ pub fn delete_repository(conn: &Connection, repo_id: i64) -> Result<()> {
             ("pr_drafts", PR_DRAFTS),
             ("pr_auto_merge", PR_AUTO_MERGE),
             ("pr_review_marks", PR_REVIEW_MARKS),
+            ("pr_heads", PR_HEADS),
         ] {
             let side: Vec<i64> = scan(conn, table)?
                 .iter()
@@ -5480,6 +5947,36 @@ pub fn delete_repository(conn: &Connection, repo_id: i64) -> Result<()> {
         .collect();
     for id in maint {
         del(conn, "maintenance_log", id)?;
+    }
+    // Fork relations: this repository's own fork row goes away,
+    // and forks OF this repository lose their source row too —
+    // each becomes the root of its own network (the GitHub
+    // behaviour when an upstream is deleted). Open
+    // cross-repository PRs whose head was this repository are
+    // closed, as on GitHub, and their head rows removed.
+    let fork_rows: Vec<i64> = scan(conn, "repo_forks")?
+        .iter()
+        .filter(|r| {
+            gi(r, REPO_FORKS, "repo_id") == repo_id
+                || gi(r, REPO_FORKS, "source_repo_id") == repo_id
+        })
+        .map(|r| r.rowid as i64)
+        .collect();
+    for id in fork_rows {
+        del(conn, "repo_forks", id)?;
+    }
+    let head_rows: Vec<(i64, i64)> = scan(conn, "pr_heads")?
+        .iter()
+        .filter(|r| gi(r, PR_HEADS, "head_repo_id") == repo_id)
+        .map(|r| (r.rowid as i64, gi(r, PR_HEADS, "pr_id")))
+        .collect();
+    for (row_id, pr_id) in head_rows {
+        if let Ok(Some(pr)) = pr_by_id(conn, pr_id) {
+            if pr.status == "open" {
+                let _ = set_pr_status(conn, pr_id, "closed");
+            }
+        }
+        del(conn, "pr_heads", row_id)?;
     }
     del(conn, "repositories", repo_id)
 }
@@ -7314,6 +7811,92 @@ mod tests {
         assert!(steps.contains(&old_name));
         assert!(steps.contains("0008_omoikane_phase_d"));
         assert!(!scan(&conn, "trackers").unwrap().is_empty());
+        drop(conn);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    fn fresh_test_conn(tag: &str) -> (Connection, std::path::PathBuf) {
+        let dir = std::env::temp_dir().join(format!(
+            "okuninushi-{tag}-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let conn = open_db(&dir.join("test.db")).unwrap();
+        (conn, dir)
+    }
+
+    /// The double-submit guard matches only the same issue, author
+    /// and body inside the window: a note 30 seconds old is outside
+    /// a 10-second window, a 5-second-old one is inside it, and a
+    /// different body / author / issue never matches.
+    #[test]
+    fn recent_duplicate_note_window_and_scope() {
+        let (conn, dir) = fresh_test_conn("dup-note");
+        let jid = add_journal(&conn, 7, 3, Some("同じ本文"), "").unwrap();
+        // Fresh note: inside the window.
+        assert_eq!(
+            find_recent_duplicate_note(&conn, 7, 3, "同じ本文", 10).unwrap(),
+            Some(jid)
+        );
+        // Different body, author or issue: no match.
+        assert_eq!(
+            find_recent_duplicate_note(&conn, 7, 3, "別の本文", 10).unwrap(),
+            None
+        );
+        assert_eq!(
+            find_recent_duplicate_note(&conn, 7, 4, "同じ本文", 10).unwrap(),
+            None
+        );
+        assert_eq!(
+            find_recent_duplicate_note(&conn, 8, 3, "同じ本文", 10).unwrap(),
+            None
+        );
+        // Empty body never matches.
+        assert_eq!(
+            find_recent_duplicate_note(&conn, 7, 3, "", 10).unwrap(),
+            None
+        );
+        // Age the note to 5 seconds: still inside a 10-second window.
+        patch(&conn, "journals", jid, &[("created_at", vi(now_unix() - 5))]).unwrap();
+        assert_eq!(
+            find_recent_duplicate_note(&conn, 7, 3, "同じ本文", 10).unwrap(),
+            Some(jid)
+        );
+        // Age it to 30 seconds: outside the window.
+        patch(&conn, "journals", jid, &[("created_at", vi(now_unix() - 30))]).unwrap();
+        assert_eq!(
+            find_recent_duplicate_note(&conn, 7, 3, "同じ本文", 10).unwrap(),
+            None
+        );
+        drop(conn);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Tombstoning keeps the row, clears the comment and appends the
+    /// record line to the details; a second tombstone attempt is a
+    /// no-op that reports false.
+    #[test]
+    fn delete_journal_note_tombstones_instead_of_removing() {
+        let (conn, dir) = fresh_test_conn("tombstone");
+        let jid = add_journal(&conn, 7, 3, Some("消すメモ"), "期日: － → 2026-12-20").unwrap();
+        let journal = journal_by_id(&conn, jid).unwrap().unwrap();
+        assert!(delete_journal_note(&conn, &journal, "記録行").unwrap());
+        let after = journal_by_id(&conn, jid).unwrap().unwrap();
+        assert_eq!(after.comment, None);
+        assert_eq!(after.details, "期日: － → 2026-12-20\n記録行");
+        // Already a tombstone: false, and nothing changes.
+        assert!(!delete_journal_note(&conn, &after, "二重の記録行").unwrap());
+        let still = journal_by_id(&conn, jid).unwrap().unwrap();
+        assert_eq!(still.details, "期日: － → 2026-12-20\n記録行");
+        // A note-only journal keeps its row too, with the record
+        // line as its only details.
+        let jid2 = add_journal(&conn, 7, 3, Some("本文のみ"), "").unwrap();
+        let journal2 = journal_by_id(&conn, jid2).unwrap().unwrap();
+        assert!(delete_journal_note(&conn, &journal2, "記録のみ").unwrap());
+        let after2 = journal_by_id(&conn, jid2).unwrap().unwrap();
+        assert_eq!(after2.comment, None);
+        assert_eq!(after2.details, "記録のみ");
         drop(conn);
         let _ = std::fs::remove_dir_all(&dir);
     }

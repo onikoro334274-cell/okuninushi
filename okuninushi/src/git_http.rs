@@ -13,8 +13,11 @@
 
 use kunitokotachi::{Headers, Request, Response};
 use base64::Engine;
+use std::io;
+use std::pin::Pin;
 use std::process::Stdio;
-use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use std::task::{Context, Poll};
+use tokio::io::{AsyncRead, AsyncReadExt, AsyncWriteExt, ReadBuf};
 use tokio::process::Command;
 
 use crate::futsunushi;
@@ -146,6 +149,74 @@ fn runner_read_target(
     Some(resolved)
 }
 
+/// When a repository is not at the requested
+/// address but a `repo-move` redirect was recorded for it and the
+/// caller authenticates as a member of the destination project,
+/// answer with an HTTP redirect to the new address (301 for GET,
+/// 308 for POST so the method and body survive the hop), the same
+/// way GitHub keeps old remotes working after a transfer. Anyone
+/// else keeps the plain 404.
+fn moved_redirect(
+    state: &AppState,
+    req: &Request,
+    project_key: &str,
+    repo_name: &str,
+) -> Option<Response> {
+    let dest_key = {
+        let conn = state.db.lock().unwrap();
+        db::repo_redirect_target(&conn, project_key, repo_name)
+            .ok()
+            .flatten()?
+    };
+    let (user, _scopes) = match authenticate(state, req) {
+        AuthOutcome::User(u, sc) => (u, sc),
+        _ => return None,
+    };
+    let role = {
+        let conn = state.db.lock().unwrap();
+        let dest = db::project_by_key(&conn, &dest_key).ok().flatten()?;
+        db::member_role(&conn, dest.id, &user).ok().flatten()?
+    };
+    let is_receive = req.path.ends_with("git-receive-pack")
+        || req.query_get("service") == Some("git-receive-pack");
+    if is_receive && role != "admin" && role != "developer" {
+        return None;
+    }
+    let suffix = req.path.strip_prefix(&format!("/{project_key}/"))?;
+    let mut url = format!("/{dest_key}/{suffix}");
+    if let Some((_, q)) = req.target.split_once('?') {
+        url.push('?');
+        url.push_str(q);
+    }
+    let status = if req.method == "POST" { 308 } else { 301 };
+    Some(Response::text(status, "").header("location", &url))
+}
+
+/// `authorize`, plus the moved-repository redirect when the
+/// repository is simply not at this address any more.
+fn authorize_or_redirect(
+    state: &AppState,
+    req: &Request,
+    project_key: &str,
+    repo_segment: &str,
+    write: bool,
+) -> Result<(User, Project, Repository), Response> {
+    match authorize(state, req, project_key, repo_segment, write) {
+        Ok(ok) => Ok(ok),
+        Err(resp) => {
+            if resp.status == 404 {
+                let repo_name = repo_segment
+                    .strip_suffix(".git")
+                    .unwrap_or(repo_segment);
+                if let Some(r) = moved_redirect(state, req, project_key, repo_name) {
+                    return Err(r);
+                }
+            }
+            Err(resp)
+        }
+    }
+}
+
 /// Resolve project + repository and check the caller's role.
 /// `write` = receive-pack (needs admin/developer), otherwise any member.
 fn authorize(
@@ -202,6 +273,247 @@ fn pkt_line(payload: &str) -> String {
     format!("{:04x}{}", payload.len() + 4, payload)
 }
 
+// ---------- gzip-encoded request bodies ----------
+
+/// git's HTTP transport (remote-curl) sends large RPC requests —
+/// notably the upload-pack request of a full clone, whose want list
+/// covers every ref — with `Content-Encoding: gzip`. The body must
+/// be decoded before it reaches the git subprocess; feeding the
+/// compressed bytes through verbatim makes upload-pack abort with
+/// "protocol error: bad line length character" and the clone fails
+/// with "the remote end hung up unexpectedly". Small requests
+/// (ls-remote, single-branch, shallow) stay below the client's
+/// gzip threshold, which is why only full clones broke.
+///
+/// `GzipBodyStream` wraps the raw body stream and inflates it on
+/// the fly, so the branch-protection peek and the stdin pump below
+/// both see the plain pkt-line stream. The gzip member header is
+/// parsed here (flate2's streaming decoder speaks raw DEFLATE);
+/// the trailing CRC / size are not verified — a corrupt stream
+/// still fails loudly in git's own protocol parsing.
+struct GzipBodyStream {
+    inner: kunitokotachi::BodyStream,
+    decoder: flate2::Decompress,
+    in_buf: Vec<u8>,
+    in_pos: usize,
+    inner_eof: bool,
+    header_done: bool,
+    /// The header parse asked for more bytes than the buffer holds.
+    header_partial: bool,
+    finished: bool,
+}
+
+/// Length of the gzip member header at the start of `bytes`, or
+/// None when more bytes are needed to tell. Err on a malformed
+/// header (bad magic, a compression method other than deflate,
+/// reserved flag bits).
+fn gzip_header_len(bytes: &[u8]) -> io::Result<Option<usize>> {
+    if bytes.len() < 10 {
+        if bytes.len() >= 2 && (bytes[0] != 0x1f || bytes[1] != 0x8b) {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "gzip request body: bad magic",
+            ));
+        }
+        if bytes.len() >= 3 && bytes[2] != 8 {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "gzip request body: unknown compression method",
+            ));
+        }
+        return Ok(None);
+    }
+    if bytes[0] != 0x1f || bytes[1] != 0x8b || bytes[2] != 8 {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "gzip request body: bad header",
+        ));
+    }
+    let flg = bytes[3];
+    if flg & 0xe0 != 0 {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "gzip request body: reserved flag bits set",
+        ));
+    }
+    let mut pos = 10;
+    if flg & 0x04 != 0 {
+        // FEXTRA: two little-endian length bytes, then that many.
+        if bytes.len() < pos + 2 {
+            return Ok(None);
+        }
+        let xlen = u16::from_le_bytes([bytes[pos], bytes[pos + 1]]) as usize;
+        pos += 2;
+        if bytes.len() < pos + xlen {
+            return Ok(None);
+        }
+        pos += xlen;
+    }
+    for bit in [0x08u8, 0x10] {
+        // FNAME / FCOMMENT: zero-terminated strings.
+        if flg & bit != 0 {
+            match bytes[pos..].iter().position(|&b| b == 0) {
+                Some(off) => pos += off + 1,
+                None => return Ok(None),
+            }
+        }
+    }
+    if flg & 0x02 != 0 {
+        // FHCRC: two bytes.
+        if bytes.len() < pos + 2 {
+            return Ok(None);
+        }
+        pos += 2;
+    }
+    Ok(Some(pos))
+}
+
+impl GzipBodyStream {
+    fn new(inner: kunitokotachi::BodyStream) -> Self {
+        GzipBodyStream {
+            inner,
+            decoder: flate2::Decompress::new(false),
+            in_buf: Vec::with_capacity(8192),
+            in_pos: 0,
+            inner_eof: false,
+            header_done: false,
+            header_partial: false,
+            finished: false,
+        }
+    }
+}
+
+impl AsyncRead for GzipBodyStream {
+    fn poll_read(
+        self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+        buf: &mut ReadBuf<'_>,
+    ) -> Poll<io::Result<()>> {
+        let this = self.get_mut();
+        if buf.remaining() == 0 || this.finished {
+            return Poll::Ready(Ok(()));
+        }
+        loop {
+            // Pull more input when the buffer is drained, or when
+            // the gzip header straddles segments and more bytes are
+            // needed to complete it (they are appended, not
+            // substituted, in that phase).
+            let must_read = this.in_pos >= this.in_buf.len() || this.header_partial;
+            if must_read && !this.inner_eof {
+                let mut chunk = [0u8; 8192];
+                let mut rb = ReadBuf::new(&mut chunk);
+                match Pin::new(&mut this.inner).poll_read(cx, &mut rb) {
+                    Poll::Pending => return Poll::Pending,
+                    Poll::Ready(Err(e)) => return Poll::Ready(Err(e)),
+                    Poll::Ready(Ok(())) => {
+                        let filled = rb.filled();
+                        if filled.is_empty() {
+                            this.inner_eof = true;
+                        } else if this.in_pos >= this.in_buf.len() {
+                            this.in_buf.clear();
+                            this.in_buf.extend_from_slice(filled);
+                            this.in_pos = 0;
+                            this.header_partial = false;
+                        } else {
+                            this.in_buf.extend_from_slice(filled);
+                            this.header_partial = false;
+                        }
+                    }
+                }
+            }
+            if !this.header_done {
+                match gzip_header_len(&this.in_buf[this.in_pos..]) {
+                    Ok(Some(n)) => {
+                        this.in_pos += n;
+                        this.header_done = true;
+                    }
+                    Ok(None) => {
+                        if this.inner_eof {
+                            return Poll::Ready(Err(io::Error::new(
+                                io::ErrorKind::UnexpectedEof,
+                                "gzip request body truncated in header",
+                            )));
+                        }
+                        this.header_partial = true;
+                        continue; // pull more input
+                    }
+                    Err(e) => return Poll::Ready(Err(e)),
+                }
+            }
+            let before_in = this.decoder.total_in();
+            let before_out = this.decoder.total_out();
+            let flush = if this.inner_eof {
+                flate2::FlushDecompress::Finish
+            } else {
+                flate2::FlushDecompress::None
+            };
+            let input = &this.in_buf[this.in_pos..];
+            let status = {
+                let out = buf.initialize_unfilled();
+                this.decoder.decompress(input, out, flush)
+            };
+            match status {
+                Ok(status) => {
+                    let consumed = (this.decoder.total_in() - before_in) as usize;
+                    let produced = (this.decoder.total_out() - before_out) as usize;
+                    this.in_pos += consumed;
+                    buf.advance(produced);
+                    if status == flate2::Status::StreamEnd {
+                        this.finished = true;
+                    }
+                    if produced > 0 {
+                        return Poll::Ready(Ok(()));
+                    }
+                    if this.inner_eof {
+                        if this.finished {
+                            return Poll::Ready(Ok(()));
+                        }
+                        return Poll::Ready(Err(io::Error::new(
+                            io::ErrorKind::UnexpectedEof,
+                            "gzip request body truncated",
+                        )));
+                    }
+                    // No output yet: loop to pull more input.
+                }
+                Err(e) => {
+                    return Poll::Ready(Err(io::Error::new(
+                        io::ErrorKind::InvalidData,
+                        format!("gzip request body: {e}"),
+                    )));
+                }
+            }
+        }
+    }
+}
+
+/// Wrap a git RPC body stream in the decoder its Content-Encoding
+/// asks for. Returns the stream to feed to git, or a ready-made
+/// error response for an encoding we cannot honour.
+fn decode_body_stream(
+    req: &Request,
+    raw: kunitokotachi::BodyStream,
+    service: &str,
+    repo_path: &std::path::Path,
+) -> Result<Pin<Box<dyn AsyncRead + Send>>, Response> {
+    let encoding = req
+        .headers
+        .get("content-encoding")
+        .unwrap_or("")
+        .trim()
+        .to_ascii_lowercase();
+    if encoding.is_empty() || encoding == "identity" {
+        return Ok(Box::pin(raw));
+    }
+    if encoding == "gzip" || encoding == "x-gzip" {
+        return Ok(Box::pin(GzipBodyStream::new(raw)));
+    }
+    eprintln!(
+        "okuninushi: git {service} for {} rejected: unsupported content-encoding '{encoding}'",
+        repo_path.display()
+    );
+    Err(plain(400, "unsupported content-encoding\n"))
+}
+
 pub async fn info_refs(state: AppState, req: Request) -> Response {
     let service = match req.query_get("service") {
         Some("git-upload-pack") => "git-upload-pack",
@@ -220,7 +532,7 @@ pub async fn info_refs(state: AppState, req: Request) -> Response {
                 (None, p, r)
             }
             Some(Err(resp)) => return resp,
-            None => match authorize(&state, &req, &project_key, &repo_segment, write) {
+            None => match authorize_or_redirect(&state, &req, &project_key, &repo_segment, write) {
                 Ok((u, p, r)) => (Some(u), p, r),
                 Err(resp) => return resp,
             },
@@ -242,7 +554,22 @@ pub async fn info_refs(state: AppState, req: Request) -> Response {
             Response::bytes(200, &format!("application/x-{service}-advertisement"), body)
                 .header("cache-control", "no-cache")
         }
-        _ => plain(500, "git advertise-refs failed\n"),
+        Ok(out) => {
+            eprintln!(
+                "okuninushi: git {service} --advertise-refs for {} failed ({}): {}",
+                repo_path.display(),
+                out.status,
+                String::from_utf8_lossy(&out.stderr).trim()
+            );
+            plain(500, "git advertise-refs failed\n")
+        }
+        Err(e) => {
+            eprintln!(
+                "okuninushi: git {service} --advertise-refs for {} could not start: {e}",
+                repo_path.display()
+            );
+            plain(500, "git advertise-refs failed\n")
+        }
     }
 }
 
@@ -268,15 +595,21 @@ pub async fn service_rpc(state: AppState, mut req: Request) -> Response {
                 (None, p, r)
             }
             Some(Err(resp)) => return resp,
-            None => match authorize(&state, &req, &project_key, &repo_segment, write) {
+            None => match authorize_or_redirect(&state, &req, &project_key, &repo_segment, write) {
                 Ok((u, p, r)) => (Some(u), p, r),
                 Err(resp) => return resp,
             },
         };
-    let Some(mut body_stream) = req.take_body_stream() else {
+    let repo_path = state.config.repos_dir.join(&repo.disk_path);
+    let Some(raw_stream) = req.take_body_stream() else {
         return plain(500, "streaming body unavailable\n");
     };
-    let repo_path = state.config.repos_dir.join(&repo.disk_path);
+    // git clients gzip large RPC requests:
+    // decode before the branch-protection peek and the stdin pump.
+    let mut body_stream = match decode_body_stream(&req, raw_stream, &service, &repo_path) {
+        Ok(s) => s,
+        Err(resp) => return resp,
+    };
     // Branch protection. Two independent rule sets share the peek at
     // the receive-pack command section (which sits at the head of
     // the request), and both refuse early, before git is spawned:
@@ -389,6 +722,7 @@ pub async fn service_rpc(state: AppState, mut req: Request) -> Response {
     } else {
         None
     };
+    let fail_ctx = format!("git {service} for {}", repo_path.display());
     tokio::spawn(async move {
         let mut buf = Vec::new();
         let _ = stderr.read_to_end(&mut buf).await;
@@ -398,14 +732,22 @@ pub async fn service_rpc(state: AppState, mut req: Request) -> Response {
                     pp.process();
                 }
             }
-            Ok(status) if !buf.is_empty() => {
+            // Every failure lands in the server log with its
+            // reason: a silent git is exactly
+            // what made the full-clone failure undiagnosable
+            // from the server side.
+            Ok(status) => {
+                let detail = String::from_utf8_lossy(&buf).trim().to_string();
                 eprintln!(
-                    "okuninushi: git subprocess failed ({status}): {}",
-                    String::from_utf8_lossy(&buf).trim()
+                    "okuninushi: {fail_ctx} failed ({status}): {}",
+                    if detail.is_empty() {
+                        "(no stderr output)"
+                    } else {
+                        &detail
+                    }
                 );
             }
-            Ok(_) => {}
-            Err(e) => eprintln!("okuninushi: git wait failed: {e}"),
+            Err(e) => eprintln!("okuninushi: {fail_ctx}: git wait failed: {e}"),
         }
     });
 
@@ -468,8 +810,8 @@ pub(crate) fn branch_protection_violation(
 /// stream. Returns the raw bytes consumed — the caller replays them
 /// into git's stdin — and the ref updates found. Any malformed
 /// input is an error so callers can fail closed.
-async fn peek_ref_updates(
-    stream: &mut kunitokotachi::BodyStream,
+async fn peek_ref_updates<S: AsyncRead + Unpin>(
+    stream: &mut S,
 ) -> Result<(Vec<u8>, Vec<RefUpdate>), ()> {
     use tokio::io::AsyncReadExt;
     let mut raw: Vec<u8> = Vec::new();
@@ -563,21 +905,65 @@ pub(crate) struct IssueRef {
     /// Hours from a `@1.5h`-style suffix, already quantized to the
     /// 0.25h grid of the time-entry rules; None when absent/invalid.
     pub hours: Option<f64>,
+    /// Project key of a cross-project reference
+    /// (`Refs other#12`): the key sits directly before the `#`
+    /// (no whitespace) and the refs/closes keyword directly
+    /// precedes the key (whitespace allowed between keyword and
+    /// key, but no other word). None for a plain `#n` reference,
+    /// which always means the repository's own project.
+    pub project_key: Option<String>,
 }
 
 /// Find issue references in a commit message. Returns (number, closes)
 /// pairs. Keywords are matched case-insensitively and must directly
 /// precede the `#n` (whitespace allowed): "Refs #12", "closes #3".
+///
+/// This tuple form keeps its historical meaning — the *owning*
+/// project's references only — because its callers (pull-request
+/// creation in `api.rs` / `pulls_web.rs`) link PRs to issues of
+/// the PR's own project. Cross-project references
+/// (`Refs other#12`) are therefore filtered out here; the
+/// post-push / rescan path uses `scan_issue_refs_detailed`,
+/// which carries the key.
 pub(crate) fn scan_issue_refs(message: &str) -> Vec<(i64, bool)> {
     scan_issue_refs_detailed(message)
         .iter()
+        .filter(|r| r.project_key.is_none())
         .map(|r| (r.number, r.closes))
         .collect()
 }
 
+/// Whether `word` (already lowercased) is a reference keyword;
+/// returns the `closes` flag it carries.
+fn reference_keyword(word: &str) -> Option<bool> {
+    match word {
+        "refs" => Some(false),
+        "closes" | "close" => Some(true),
+        _ => None,
+    }
+}
+
+/// The keyword word directly before byte position `pos`: walk back
+/// over spaces/tabs, then over ASCII letters, and return the
+/// lowercased word plus its `closes` flag when it is a reference
+/// keyword.
+fn keyword_before(bytes: &[u8], message: &str, pos: usize) -> Option<bool> {
+    let mut k = pos;
+    while k > 0 && (bytes[k - 1] == b' ' || bytes[k - 1] == b'\t') {
+        k -= 1;
+    }
+    let end = k;
+    while k > 0 && bytes[k - 1].is_ascii_alphabetic() {
+        k -= 1;
+    }
+    reference_keyword(&message[k..end].to_ascii_lowercase())
+}
+
 /// The full scan: like `scan_issue_refs`, but each reference also
 /// carries the hours of a directly following `@<time>` suffix
-/// (Gitea's linked-reference time logging, DESIGN.md 5.12).
+/// (Gitea's linked-reference time logging, DESIGN.md 5.12) and,
+/// for a cross-project reference (`Refs <key>#n` /
+/// `Closes <key>#n`), the target project key.
 pub(crate) fn scan_issue_refs_detailed(message: &str) -> Vec<IssueRef> {
     let bytes = message.as_bytes();
     let mut out: Vec<IssueRef> = Vec::new();
@@ -593,26 +979,46 @@ pub(crate) fn scan_issue_refs_detailed(message: &str) -> Vec<IssueRef> {
         }
         if j > i + 1 {
             if let Ok(n) = message[i + 1..j].parse::<i64>() {
-                // Walk back over spaces/tabs, then over the keyword letters.
+                // Token directly attached to the '#' (no whitespace):
+                // scanned over the project-key characters
+                // (alphanumerics, '-', '_') so an attached keyword
+                // in any case ("REFS#5") is recognised as one token;
+                // the token only counts as a project key when it
+                // satisfies `futsunushi::valid_slug` (lowercase).
                 let mut k = i;
-                while k > 0 && (bytes[k - 1] == b' ' || bytes[k - 1] == b'\t') {
+                while k > 0
+                    && (bytes[k - 1].is_ascii_alphanumeric()
+                        || bytes[k - 1] == b'-'
+                        || bytes[k - 1] == b'_')
+                {
                     k -= 1;
                 }
-                let end = k;
-                while k > 0 && bytes[k - 1].is_ascii_alphabetic() {
-                    k -= 1;
-                }
-                let word = message[k..end].to_ascii_lowercase();
-                let closes = match word.as_str() {
-                    "refs" => Some(false),
-                    "closes" | "close" => Some(true),
-                    _ => None,
+                let attached = &message[k..i];
+                let found: Option<(bool, Option<String>)> = if attached.is_empty() {
+                    // Plain form: keyword directly before the '#'.
+                    keyword_before(bytes, message, i).map(|c| (c, None))
+                } else if let Some(closes) =
+                    reference_keyword(&attached.to_ascii_lowercase())
+                {
+                    // "Refs#6" / "closes#3": the attached token IS
+                    // the keyword (plain form without whitespace).
+                    Some((closes, None))
+                } else if crate::futsunushi::valid_slug(attached) {
+                    // Cross-project form: the attached token is the
+                    // project key, and the keyword must directly
+                    // precede the key (whitespace allowed, nothing
+                    // else in between).
+                    keyword_before(bytes, message, k)
+                        .map(|c| (c, Some(attached.to_string())))
+                } else {
+                    None
                 };
-                if let Some(closes) = closes {
+                if let Some((closes, project_key)) = found {
                     let entry = IssueRef {
                         number: n,
                         closes,
                         hours: parse_time_suffix(message, j),
+                        project_key,
                     };
                     if !out.contains(&entry) {
                         out.push(entry);
@@ -711,6 +1117,249 @@ fn resolve_commit_author(
     fallback.clone()
 }
 
+/// Outcome of one `link_scanned_commits` run (post-push scan or a
+/// history rescan).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub(crate) struct RefsReport {
+    /// Commits handed to the scan.
+    pub scanned_commits: usize,
+    /// Issue <-> commit links that were newly created.
+    pub links_added: usize,
+    /// Issues actually moved to the "完了" status.
+    pub transitions_applied: usize,
+    /// Grouped references carrying a `closes` verb whose effect
+    /// was withheld because `apply_effects` was false.
+    pub transitions_skipped: usize,
+    /// Time entries actually recorded (new links only).
+    pub time_entries_recorded: usize,
+    /// Grouped references carrying an `@time` suffix whose effect
+    /// was withheld because `apply_effects` was false.
+    pub time_entries_skipped: usize,
+    /// Grouped references that carried any side effect (closes
+    /// and/or `@time`) withheld because `apply_effects` was false.
+    pub effects_skipped: usize,
+}
+
+/// Resolve the target project of one scanned reference.
+///
+/// Returns the target project id, or None when the reference must
+/// be skipped silently (unknown project key, or — for a
+/// cross-project reference — the actor is not a writable member
+/// of the target project). A key naming the repository's own
+/// project resolves exactly like a plain reference.
+fn resolve_ref_target(
+    conn: &db::Connection,
+    repo_project_id: i64,
+    repo_project_key: Option<&str>,
+    project_key: Option<&str>,
+    actor: &User,
+    project_cache: &mut std::collections::HashMap<String, Option<db::Project>>,
+    writable_cache: &mut std::collections::HashMap<i64, bool>,
+) -> Option<i64> {
+    let key = match project_key {
+        None => return Some(repo_project_id),
+        Some(key) => key,
+    };
+    if repo_project_key == Some(key) {
+        return Some(repo_project_id);
+    }
+    let project = match project_cache.get(key) {
+        Some(p) => p.clone(),
+        None => {
+            let p = db::project_by_key(conn, key).ok().flatten();
+            project_cache.insert(key.to_string(), p.clone());
+            p
+        }
+    }?;
+    if project.id == repo_project_id {
+        return Some(repo_project_id);
+    }
+    // Cross-project linking condition: the actor (the
+    // pushing user, the rescan CLI's project owner, or the admin
+    // who clicked the rescan button) must be a member of the
+    // target project with a writable role (developer or admin;
+    // site admins get "admin" from `member_role`, as everywhere).
+    let writable = match writable_cache.get(&project.id) {
+        Some(w) => *w,
+        None => {
+            let w = matches!(
+                db::member_role(conn, project.id, actor)
+                    .ok()
+                    .flatten()
+                    .as_deref(),
+                Some("developer") | Some("admin")
+            );
+            writable_cache.insert(project.id, w);
+            w
+        }
+    };
+    if writable {
+        Some(project.id)
+    } else {
+        None
+    }
+}
+
+/// Scan `commits` for issue references and link them to issues —
+/// the shared core of the post-push processing and the history
+/// rescan. References are grouped per commit and per
+/// (target project, issue number): `closes` wins if any mention
+/// closes, and the first `@time` suffix supplies the hours.
+///
+/// Idempotency: `link_issue_commit`'s newness is the dedupe key —
+/// a time entry is recorded only for a newly created link, so
+/// re-scanning never double-records time. A closing transition
+/// applies only while the issue is not already in a closed
+/// status, so re-scanning an already-closed issue is a no-op.
+///
+/// With `apply_effects = false` only links are created: closing
+/// transitions and `@time` entries are counted as skipped in the
+/// report instead of being applied (so a later `--apply-effects`
+/// run can still close the issue — but it can never record the
+/// `@time` of an already-linked commit). Notifications
+/// (`kotoshironushi::issue_changed`) fire only for transitions
+/// applied while `state` is present (the push and web paths);
+/// the CLI passes None.
+pub(crate) fn link_scanned_commits(
+    conn: &db::Connection,
+    state: Option<&AppState>,
+    repo_project_id: i64,
+    repo_id: i64,
+    actor: &User,
+    commits: &[crate::git_ops::CommitDetail],
+    apply_effects: bool,
+) -> RefsReport {
+    let mut report = RefsReport {
+        scanned_commits: commits.len(),
+        ..RefsReport::default()
+    };
+    let repo_project_key = db::project_by_id(conn, repo_project_id)
+        .ok()
+        .flatten()
+        .map(|p| p.key);
+    let done_status = db::status_by_name(conn, "完了").ok().flatten();
+    let mut project_cache: std::collections::HashMap<String, Option<db::Project>> =
+        std::collections::HashMap::new();
+    let mut writable_cache: std::collections::HashMap<i64, bool> =
+        std::collections::HashMap::new();
+    for commit in commits {
+        // Group the commit's references per (target project,
+        // issue), first-seen order.
+        let mut order: Vec<(i64, i64)> = Vec::new();
+        let mut grouped: std::collections::HashMap<(i64, i64), (bool, Option<f64>)> =
+            std::collections::HashMap::new();
+        for r in scan_issue_refs_detailed(&commit.message) {
+            let Some(target_id) = resolve_ref_target(
+                conn,
+                repo_project_id,
+                repo_project_key.as_deref(),
+                r.project_key.as_deref(),
+                actor,
+                &mut project_cache,
+                &mut writable_cache,
+            ) else {
+                continue;
+            };
+            let slot = grouped.entry((target_id, r.number)).or_insert_with(|| {
+                order.push((target_id, r.number));
+                (false, None)
+            });
+            slot.0 = slot.0 || r.closes;
+            if slot.1.is_none() {
+                slot.1 = r.hours;
+            }
+        }
+        for (target_id, number) in order {
+            let (closes, hours) = grouped[&(target_id, number)];
+            let issue = match db::issue_by_number(conn, target_id, number) {
+                Ok(Some(i)) => i,
+                _ => continue,
+            };
+            let link_is_new =
+                db::link_issue_commit(conn, issue.id, repo_id, &commit.sha).unwrap_or(false);
+            if link_is_new {
+                report.links_added += 1;
+            }
+            if !apply_effects {
+                if closes {
+                    report.transitions_skipped += 1;
+                }
+                if hours.is_some() {
+                    report.time_entries_skipped += 1;
+                }
+                if closes || hours.is_some() {
+                    report.effects_skipped += 1;
+                }
+                continue;
+            }
+            // Commit-message time logging (Gitea style): recorded
+            // once per (issue, commit) — the link row is the
+            // dedupe key, so re-pushing / re-scanning the same
+            // commit never double-counts. The entry belongs to
+            // the commit's author and is dated on the commit's
+            // author date.
+            if link_is_new {
+                if let Some(hours) = hours {
+                    let author = resolve_commit_author(
+                        conn,
+                        &commit.author_name,
+                        &commit.author_email,
+                        actor,
+                    );
+                    let short: String = commit.sha.chars().take(8).collect();
+                    if db::create_time_entry(
+                        conn,
+                        issue.id,
+                        author.id,
+                        &commit.author_date,
+                        hours,
+                        "開発",
+                        &format!("コミット {} のメッセージから自動記録", short),
+                    )
+                    .is_ok()
+                    {
+                        report.time_entries_recorded += 1;
+                    }
+                }
+            }
+            if closes {
+                if let (Some(done), Ok(Some(current))) = (
+                    &done_status,
+                    db::status_by_id(conn, issue.status_id),
+                ) {
+                    if !current.is_closed && current.id != done.id {
+                        let short: String = commit.sha.chars().take(8).collect();
+                        let _ = db::set_issue_status(conn, issue.id, done.id);
+                        let _ = db::add_journal(
+                            conn,
+                            issue.id,
+                            actor.id,
+                            Some(&format!(
+                                "コミット {} により自動で完了（{}）",
+                                short, actor.login
+                            )),
+                            &format!("ステータス: {} → 完了", current.name),
+                        );
+                        report.transitions_applied += 1;
+                        // Notifications: the assignee hears about
+                        // the automatic completion too. Only on
+                        // the server paths (push / web rescan),
+                        // where a state is available.
+                        if let Some(state) = state {
+                            let mut after = issue.clone();
+                            after.status_id = done.id;
+                            crate::kotoshironushi::issue_changed(
+                                state, conn, &issue, &after, actor,
+                            );
+                        }
+                    }
+                }
+            }
+        }
+    }
+    report
+}
+
 impl PostPush {
     fn process(self) {
         let new_tips = crate::git_ops::ref_tips(&self.repo_path);
@@ -768,94 +1417,20 @@ impl PostPush {
             Ok(c) => c,
             Err(_) => return,
         };
-        let done_status = db::status_by_name(&conn, "完了").ok().flatten();
-        for commit in &detailed {
-            // Group the commit's references per issue (first-seen
-            // order): `closes` wins if any mention closes, and the
-            // first `@time` suffix supplies the hours.
-            let mut order: Vec<i64> = Vec::new();
-            let mut grouped: std::collections::HashMap<i64, (bool, Option<f64>)> =
-                std::collections::HashMap::new();
-            for r in scan_issue_refs_detailed(&commit.message) {
-                let slot = grouped.entry(r.number).or_insert_with(|| {
-                    order.push(r.number);
-                    (false, None)
-                });
-                slot.0 = slot.0 || r.closes;
-                if slot.1.is_none() {
-                    slot.1 = r.hours;
-                }
-            }
-            for number in order {
-                let (closes, hours) = grouped[&number];
-                let issue = match db::issue_by_number(&conn, self.project_id, number) {
-                    Ok(Some(i)) => i,
-                    _ => continue,
-                };
-                let link_is_new =
-                    db::link_issue_commit(&conn, issue.id, self.repo_id, &commit.sha)
-                        .unwrap_or(false);
-                // Commit-message time logging (Gitea
-                // style): recorded once per (issue, commit) — the
-                // link row is the dedupe key, so re-pushing the same
-                // commit (another branch, a re-created branch) never
-                // double-counts. The entry belongs to the commit's
-                // author and is dated on the commit's author date.
-                if link_is_new {
-                    if let Some(hours) = hours {
-                        let author = resolve_commit_author(
-                            &conn,
-                            &commit.author_name,
-                            &commit.author_email,
-                            &self.user,
-                        );
-                        let short: String = commit.sha.chars().take(8).collect();
-                        let _ = db::create_time_entry(
-                            &conn,
-                            issue.id,
-                            author.id,
-                            &commit.author_date,
-                            hours,
-                            "開発",
-                            &format!("コミット {} のメッセージから自動記録", short),
-                        );
-                    }
-                }
-                if closes {
-                    if let (Some(done), Ok(Some(current))) = (
-                        &done_status,
-                        db::status_by_id(&conn, issue.status_id),
-                    ) {
-                        if !current.is_closed && current.id != done.id {
-                            let short: String = commit.sha.chars().take(8).collect();
-                            let _ = db::set_issue_status(&conn, issue.id, done.id);
-                            let _ = db::add_journal(
-                                &conn,
-                                issue.id,
-                                self.user.id,
-                                Some(&format!(
-                                    "コミット {} により自動で完了（{}）",
-                                    short, self.user.login
-                                )),
-                                &format!("ステータス: {} → 完了", current.name),
-                            );
-                            // Notifications: the
-                            // assignee hears about the automatic
-                            // completion too.
-                            let mut after = issue.clone();
-                            after.status_id = done.id;
-                            crate::kotoshironushi::issue_changed(
-                                &self.state,
-                                &conn,
-                                &issue,
-                                &after,
-                                &self.user,
-                            );
-                        }
-                    }
-                }
-            }
-        }
+        // Issue linking proper is shared with the history rescan:
+        // a push always applies the side effects (closing
+        // transitions and @time entries) and notifies through the
+        // live state. The 200-commit cap above is push-only; the
+        // rescan walks the whole history.
+        let _report = link_scanned_commits(
+            &conn,
+            Some(&self.state),
+            self.project_id,
+            self.repo_id,
+            &self.user,
+            &detailed,
+            true,
+        );
         // Plugin event (DESIGN.md 5.8): same timing as the issue
         // linking above. `commits` holds the genuinely new commits.
         drop(conn);
@@ -937,6 +1512,67 @@ mod tests {
             scan_issue_refs("Refs #1, Closes #1"),
             vec![(1, false), (1, true)]
         );
+    }
+
+    #[test]
+    fn cross_project_refs_carry_the_project_key() {
+        use super::scan_issue_refs_detailed;
+        let refs = scan_issue_refs_detailed("Refs other#12");
+        assert_eq!(refs.len(), 1);
+        assert_eq!(refs[0].number, 12);
+        assert!(!refs[0].closes);
+        assert_eq!(refs[0].project_key.as_deref(), Some("other"));
+        // closes, case-insensitive keyword, keys with '-' / '_' / digits.
+        let refs = scan_issue_refs_detailed("CLOSES my-proj_2#3");
+        assert_eq!(refs.len(), 1);
+        assert!(refs[0].closes);
+        assert_eq!(refs[0].project_key.as_deref(), Some("my-proj_2"));
+        // No space between the keyword and the key is not required:
+        // whitespace is allowed there, multiple spaces too.
+        let refs = scan_issue_refs_detailed("Refs  other#4");
+        assert_eq!(refs[0].project_key.as_deref(), Some("other"));
+        // Plain references keep project_key = None.
+        let refs = scan_issue_refs_detailed("Refs #5");
+        assert_eq!(refs[0].project_key, None);
+        // A key naming a project is distinct from the plain form in
+        // dedupe, and the same keyed reference is reported once.
+        assert_eq!(scan_issue_refs_detailed("Refs other#1 Refs other#1").len(), 1);
+        assert_eq!(scan_issue_refs_detailed("Refs #1 Refs other#1").len(), 2);
+    }
+
+    #[test]
+    fn cross_project_refs_with_time_suffix() {
+        use super::scan_issue_refs_detailed;
+        let refs = scan_issue_refs_detailed("Closes other#1 @1.5h");
+        assert_eq!(refs.len(), 1);
+        assert!(refs[0].closes);
+        assert_eq!(refs[0].hours, Some(1.5));
+        assert_eq!(refs[0].project_key.as_deref(), Some("other"));
+        let refs = scan_issue_refs_detailed("Refs other#2 @30m");
+        assert_eq!(refs[0].hours, Some(0.5));
+    }
+
+    #[test]
+    fn cross_project_non_references_are_ignored() {
+        use super::scan_issue_refs_detailed;
+        // No keyword at all.
+        assert!(scan_issue_refs_detailed("other#12").is_empty());
+        // The keyword is not adjacent to the key (another word in
+        // between): not a cross-project reference.
+        assert!(scan_issue_refs_detailed("Refs some other#12").is_empty());
+        // The key is not directly attached to the '#' (space before
+        // it): neither the keyed nor the plain form matches.
+        assert!(scan_issue_refs_detailed("Refs other #12").is_empty());
+        // '#' not followed by digits, and a key that is not a valid
+        // slug (starts with '-'), are ignored.
+        assert!(scan_issue_refs_detailed("Refs other#abc").is_empty());
+        assert!(scan_issue_refs_detailed("Refs -other#12").is_empty());
+        // The tuple scan keeps its own-project meaning: keyed
+        // references are not reported as plain ones (a PR body
+        // mentioning another project's issue must not link the
+        // same-numbered issue of its own project).
+        assert!(scan_issue_refs("Refs other#12").is_empty());
+        assert_eq!(scan_issue_refs("Refs #12 Refs other#13"), vec![(12, false)]);
     }
 
     #[test]
