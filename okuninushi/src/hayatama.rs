@@ -101,17 +101,19 @@ pub fn create_pipeline_for_event(
     if !enabled {
         return None;
     }
-    create_pipeline_from_config(state, project, repo, event, branch, sha, pr_id, actor_id, &yaml, &cfg)
+    create_pipeline_from_config(state, project, repo, disk, event, branch, sha, pr_id, actor_id, &yaml, &cfg)
 }
 
-/// Shared tail of pipeline creation: dedupe, branch filtering, row
-/// and job insertion. Used by the event triggers and by manual runs
+/// Shared tail of pipeline creation: dedupe, job selection
+/// (branch filters, `when` conditions, matrix expansion), row and
+/// job insertion. Used by the event triggers and by manual runs
 /// (which skip the `on` check but keep everything else).
 #[allow(clippy::too_many_arguments)]
 pub fn create_pipeline_from_config(
     state: &AppState,
     project: &Project,
     repo: &Repository,
+    disk: &Path,
     event: &str,
     branch: &str,
     sha: &str,
@@ -120,15 +122,15 @@ pub fn create_pipeline_from_config(
     yaml: &str,
     cfg: &CiConfig,
 ) -> Option<CiPipeline> {
-    // Tag pipelines run every job: the per-job `branches` filters are
-    // branch-oriented, and tag selection already happened through
-    // the config-level `tags:` patterns.
-    let jobs = if event == "tag" {
-        cfg.jobs.iter().collect()
+    // Changed paths of the head commit feed the `when.paths`
+    // filter; they are only computed when some job declares one.
+    let changed: Vec<String> = if cfg.jobs.iter().any(|j| j.when.paths.is_some()) {
+        git_ops::changed_paths(disk, sha)
     } else {
-        cfg.jobs_for_branch(branch)
+        Vec::new()
     };
-    if jobs.is_empty() {
+    let mut expanded = cfg.select_jobs(event, branch, &changed);
+    if expanded.is_empty() {
         return None;
     }
     let conn = state.db.lock().ok()?;
@@ -140,17 +142,29 @@ pub fn create_pipeline_from_config(
     )
     .ok()?;
     // Job positions follow the effective stage order, then config
-    // order inside a stage.
-    let mut defs: Vec<&hayatama_config::CiJobDef> = jobs;
-    defs.sort_by_key(|j| j.stage_index);
-    for (pos, def) in defs.iter().enumerate() {
-        let _ = db::create_ci_job(
+    // order (and matrix combination order) inside a stage.
+    expanded.sort_by_key(|e| cfg.jobs[e.def_index].stage_index);
+    for (pos, exp) in expanded.iter().enumerate() {
+        let def = &cfg.jobs[exp.def_index];
+        let job_id = db::create_ci_job(
             &conn,
             pipeline.id,
-            &def.name,
+            &exp.name,
             &def.stage,
             pos as i64,
             def.allow_failure,
+        )
+        .ok()?;
+        // Metadata is written for every job (not just matrix /
+        // depends_on ones) so claim-time gating never has to
+        // re-derive it from the config snapshot.
+        let _ = db::create_ci_job_meta(
+            &conn,
+            job_id,
+            &def.name,
+            &exp.matrix,
+            &def.depends_on,
+            def.when.status.as_str(),
         );
     }
     db::ci_pipeline_by_id(&conn, pipeline.id).ok().flatten()
@@ -318,6 +332,20 @@ pub struct JobSpec {
     /// into its workspace after checkout; empty when
     /// the job declares no `downloads:`.
     pub downloads: Vec<String>,
+    /// Extra script attempts after a failure (the job's `retry:`).
+    pub retry: i64,
+    /// Dependency cache declaration (the job's `cache:`), if any.
+    pub cache: Option<crate::hayatama_config::CiCacheDef>,
+    /// Helper processes the runner starts next to the job.
+    pub services: Vec<crate::hayatama_config::CiServiceDef>,
+    /// Step isolation (DESIGN.md 5.45): run the job's steps in a
+    /// Torifune container on the runner host. None = the
+    /// historical direct execution.
+    pub isolation: Option<crate::hayatama_config::CiIsolationDef>,
+    /// The matrix combination this job row is an instance of
+    /// (empty for non-matrix jobs). The values are already in
+    /// `env`; this is for display in the runner's log header.
+    pub matrix: Vec<(String, String)>,
     pub timeout_secs: i64,
     pub env: Vec<(String, String)>,
     /// Raw values of masked project variables (length >= 3), for
@@ -334,7 +362,10 @@ pub fn build_job_spec(
     let project = db::project_by_id(&conn, pipeline.project_id).ok().flatten()?;
     let repo = db::repo_by_id(&conn, pipeline.repo_id).ok().flatten()?;
     let cfg = hayatama_config::parse_config(&pipeline.config_yaml).ok()?;
-    let def = cfg.jobs.iter().find(|j| j.name == job.name)?;
+    // Matrix instances share one definition: the row's metadata
+    // names it (for pre-5.44 rows the job name IS the definition).
+    let meta = db::ci_job_meta(&conn, job).ok()?;
+    let def = cfg.jobs.iter().find(|j| j.name == meta.def_name)?;
     let actor_login = db::user_by_id(&conn, pipeline.actor_id)
         .ok()
         .flatten()
@@ -381,6 +412,12 @@ pub fn build_job_spec(
     for (k, v) in &def.env {
         set(&mut env, k, v.clone());
     }
+    // Matrix values ride as environment variables, above the
+    // job's own `env` (they are the per-instance dimension) and
+    // below the project variables (operator-controlled).
+    for (k, v) in &meta.matrix {
+        set(&mut env, k, v.clone());
+    }
     // Protected variables are released only to pipelines running on
     // the repository's default branch via push/manual events.
     let protected_ok = (pipeline.event == "push" || pipeline.event == "manual")
@@ -415,6 +452,11 @@ pub fn build_job_spec(
         after_script: def.after_script.clone(),
         artifacts: def.artifacts.clone(),
         downloads: def.downloads.clone(),
+        retry: def.retry,
+        cache: def.cache.clone(),
+        services: def.services.clone(),
+        isolation: def.isolation.clone(),
+        matrix: meta.matrix.clone(),
         timeout_secs,
         env,
         masked_values,
@@ -580,6 +622,99 @@ pub fn maybe_expire_unclaimed(state: &AppState) {
         .is_ok()
     {
         expire_unclaimed(state, None);
+    }
+}
+
+// ---------------------------------------------------------------- schedules
+
+/// The next run of a cron expression after `after`, read as
+/// wall-clock in the effective site time zone.
+pub fn schedule_next_run(state: &AppState, cron_text: &str, after: i64) -> Option<i64> {
+    let expr = crate::ci_cron::CronExpr::parse(cron_text).ok()?;
+    let offset = {
+        let conn = state.db.lock().ok()?;
+        crate::tz::effective_site_default(&conn, &crate::tz::site_default()).offset_minutes
+    };
+    expr.next_after(after, offset)
+}
+
+/// Fire every due schedule once (DESIGN.md 5.44): create the
+/// pipeline for the branch's current tip with event `schedule`
+/// and the registering user as actor, then advance the schedule
+/// (a server that was down across several firings fires once, not
+/// a catch-up storm). A missing branch or missing config simply
+/// advances the schedule without a pipeline; an invalid config
+/// produces the usual error pipeline.
+pub fn run_due_schedules(state: &AppState) {
+    let now = db::now_unix();
+    let due = {
+        let conn = match state.db.lock() {
+            Ok(c) => c,
+            Err(_) => return,
+        };
+        db::due_ci_schedules(&conn, now).unwrap_or_default()
+    };
+    for sched in &due {
+        // Advance first, so a failure below can never re-fire the
+        // same slot on the next sweep.
+        let next = schedule_next_run(state, &sched.cron, now).unwrap_or(0);
+        {
+            if let Ok(conn) = state.db.lock() {
+                let _ = db::mark_ci_schedule_run(&conn, sched.id, now, next);
+            }
+        }
+        let (project, repo) = {
+            let conn = match state.db.lock() {
+                Ok(c) => c,
+                Err(_) => continue,
+            };
+            let repo = db::repo_by_id(&conn, sched.repo_id).ok().flatten();
+            let project = repo
+                .as_ref()
+                .and_then(|r| db::project_by_id(&conn, r.project_id).ok().flatten());
+            match (project, repo) {
+                (Some(p), Some(r)) => (p, r),
+                _ => continue,
+            }
+        };
+        let disk = state.config.repos_dir.join(&repo.disk_path);
+        let Some(sha) = git_ops::branch_tip(&disk, &sched.branch) else {
+            continue;
+        };
+        match read_config_at(&disk, &sha) {
+            ConfigRead::Missing => {}
+            ConfigRead::Invalid(message) => {
+                create_error_pipeline(
+                    state, &project, &repo, "schedule", &sched.branch, &sha, 0,
+                    sched.created_by, &message,
+                );
+            }
+            ConfigRead::Ok(yaml, cfg) => {
+                create_pipeline_from_config(
+                    state, &project, &repo, &disk, "schedule", &sched.branch, &sha, 0,
+                    sched.created_by, &yaml, &cfg,
+                );
+            }
+        }
+    }
+}
+
+static LAST_SCHEDULE_SWEEP: std::sync::atomic::AtomicI64 =
+    std::sync::atomic::AtomicI64::new(0);
+
+/// Piggyback the schedule sweep on runner polling, at most once
+/// a minute (cron granularity is one minute anyway).
+pub fn maybe_run_schedules(state: &AppState) {
+    let now = db::now_unix();
+    let last = LAST_SCHEDULE_SWEEP.load(std::sync::atomic::Ordering::Relaxed);
+    if now - last < 60 {
+        return;
+    }
+    if LAST_SCHEDULE_SWEEP
+        .compare_exchange(last, now, std::sync::atomic::Ordering::Relaxed, std::sync::atomic::Ordering::Relaxed)
+        .is_ok()
+    {
+        run_due_schedules(state);
     }
 }
 

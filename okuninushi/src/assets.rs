@@ -880,6 +880,9 @@ p.err{
 .badge.ci-pending{background:var(--hover);color:var(--muted)}
 .badge.ci-muted{background:#E9E9EF;color:#55565F;border-color:#C9C9D4}
 .badge.draft{background:#FDEBD3;color:#8A5300;border-color:#EBCB96}
+/* Pre-release marker: the CI-running orange family, so a
+   pre-release reads as "not final" next to the draft badge. */
+.badge.prerelease{background:#FDE8DC;color:#B34A12;border-color:#F5C6A8}
 /* AI worker accounts: marks a name as belonging to an
    AI user wherever a user record is the actor. Brand-tinted like
    the open-status badge, with a stronger weight to stand out. */

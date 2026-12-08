@@ -472,6 +472,46 @@ tags.col.tag: Tag
 tags.empty: No tags
 tags.heading: Tags
 tags.title: Tags
+repo.releases: Releases
+
+# ---- Releases ----
+releases.assets: Assets
+releases.badge.draft: Draft
+releases.badge.prerelease: Pre-release
+releases.col.asset: File
+releases.col.assets: Assets
+releases.col.date: Date
+releases.col.downloads: Downloads
+releases.col.size: Size
+releases.col.tag: Tag
+releases.col.title: Title
+releases.create: Create release
+releases.delete: Delete
+releases.empty: No releases
+releases.error.create_failed: Could not create the release
+releases.error.duplicate: A release already exists for this tag
+releases.error.invalid_tag: Invalid tag name
+releases.error.tag_required: Pick an existing tag or enter a new tag name
+releases.error.target_missing: The tag target could not be resolved
+releases.error.upload_bad_format: Malformed upload
+releases.error.upload_failed: Upload failed
+releases.error.upload_no_file: Choose a file to upload
+releases.error.upload_too_large: The file is too large
+releases.form.body: Notes (Markdown supported)
+releases.form.draft: Save as a draft
+releases.form.name: Title
+releases.form.prerelease: Pre-release
+releases.form.tag_existing: Existing tag
+releases.form.tag_existing_none: (create a new tag)
+releases.form.tag_new: New tag
+releases.form.target: Tag target (for a new tag)
+releases.heading: Releases
+releases.new: + New release
+releases.new.title: Create a release
+releases.no_assets: No assets yet
+releases.publish: Publish
+releases.title: Releases
+releases.upload: Attach a file
 repo.pulls: Pull requests
 
 # ---- Pull requests ----
@@ -882,6 +922,20 @@ ci.status.error: Config error
 ci.event.push: push
 ci.event.pr: "PR #{number}"
 ci.event.manual: manual
+ci.event.schedule: schedule
+ci.schedules.title: CI schedules
+ci.schedules.note: Run pipelines on a cron schedule. Times are read in the site time zone; firing rides on runner polling (up to about a minute late). Slots missed while the server was down fire once, not as a catch-up storm.
+ci.schedules.name: Name
+ci.schedules.repo: Repository
+ci.schedules.branch: Branch
+ci.schedules.cron: Cron
+ci.schedules.state: State
+ci.schedules.next: Next run
+ci.schedules.enabled: enabled
+ci.schedules.disabled: disabled
+ci.schedules.toggle: Toggle
+ci.schedules.add: Add
+ci.schedules.none: No schedules registered yet.
 ci.col.number: Number
 ci.col.status: Status
 ci.col.event: Event

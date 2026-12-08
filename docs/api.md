@@ -43,6 +43,8 @@ ISO 8601（UTC、`...Z`）の併記フィールド（`*_at_iso`）を返しま�
 | 工数 | `created_at` / `updated_at` | `created_at_iso` / `updated_at_iso` |
 | PR | `created_at` / `updated_at` / `merged_at` | `created_at_iso` / `updated_at_iso` / `merged_at_iso` |
 | PRコメント | `created_at` | `created_at_iso` |
+| リリース | `created_at` / `updated_at` / `published_at` | `created_at_iso` / `updated_at_iso` / `published_at_iso` |
+| リリースの添付 | `created_at` | `created_at_iso` |
 | パイプライン | `created_at` / `started_at` / `finished_at` | 同名＋`_iso` |
 | CIジョブ | `started_at` / `finished_at` | 同名＋`_iso` |
 
@@ -228,6 +230,102 @@ PRをマージします。`method` は `merge`（既定）/ `squash`
 （それ以外は `400 method must be merge or squash`）。
 CI必須のリポジトリで対象コミットのCIが成功していない場合や、
 承認ルール未達の場合は `400` で理由が返ります。
+
+## リリース
+
+GitHub Releases 相当です（DESIGN.md 5.43）。閲覧はプロジェクト
+メンバー共通、作成・変更・削除・アセットのアップロードには
+書き込み権限（admin / developer）が必要です。ドラフトは
+書き込み権限のあるメンバーにだけ見えます（それ以外のメンバー
+には一覧に出ず、直接の取得も `404` になります）。
+
+### GET /api/v1/repos/:id/releases
+
+リポジトリのリリース一覧（新しい順）。各要素はリリース
+オブジェクト（下記）で、`assets` に添付ファイルの配列を含みます。
+
+### POST /api/v1/repos/:id/releases
+
+リリースを作成します。タグがリポジトリに無ければ、
+`target_commitish` の先端にタグを作成してからリリースを作ります
+（GitHub と同じ挙動）。
+
+| キー | 必須 | 値の範囲・備考 |
+|---|---|---|
+| `tag_name` | ○ | git のタグ名として正しいこと（不正は `400 invalid tag name`）。同じタグのリリースが既にある場合は `422` |
+| `name` | 任意 | タイトル。省略時はタグ名 |
+| `body` | 任意 | 本文（Markdown） |
+| `draft` | 任意 | `true` でドラフト（既定は公開） |
+| `prerelease` | 任意 | `true` でプレリリース |
+| `target_commitish` | 任意 | 新規タグの作成先（ブランチ名や SHA）。省略時はデフォルトブランチ。タグが既にある場合は無視されます。解決できない場合は `400` |
+
+成功すると `201` でリリースオブジェクトを返します：
+
+```json
+{"id": 3, "repository_id": 1, "project_key": "demo",
+ "tag_name": "v1.0.0", "name": "One oh", "body": "...",
+ "draft": false, "prerelease": false,
+ "author_id": 1, "author": "admin",
+ "created_at": 0, "updated_at": 0, "published_at": 0,
+ "assets": [], "created_at_iso": "...", "updated_at_iso": "...",
+ "published_at_iso": "..."}
+```
+
+ドラフトの間は `published_at` が `0`（ISO 併記は `null`）です。
+
+### GET /api/v1/repos/:id/releases/:release_id
+
+リリースを1件取得します。
+
+### GET /api/v1/repos/:id/releases/tags/:tag
+
+タグ名でリリースを1件取得します。
+
+### PATCH /api/v1/repos/:id/releases/:release_id
+
+リリースを編集します。`tag_name` / `name` / `body` / `draft` /
+`prerelease` のうち送ったキーだけが変わります。`draft: false`
+への変更が公開（`published_at` の打刻）です。タグ名の変更先に
+既にリリースがある場合は `422` です。
+
+### DELETE /api/v1/repos/:id/releases/:release_id
+
+リリースとその添付ファイルを削除します。`200 {}` を返します。
+git のタグ自体は削除しません（GitHub と同じ）。
+
+### GET /api/v1/repos/:id/releases/:release_id/assets
+
+添付ファイルの一覧。各要素は
+`{"id", "release_id", "name", "size", "download_count", "content_type", "created_at", "created_at_iso"}` です。
+
+### POST /api/v1/repos/:id/releases/:release_id/assets?name=<ファイル名>
+
+添付ファイルをアップロードします。リクエスト本文が生の
+ファイルバイト列で、ファイル名はクエリの `name`
+（パーセントエンコード）で渡します（`X-Asset-Name` ヘッダでも
+可）。1ファイルの上限は 100MB です。成功すると `201` で
+アセットオブジェクトを返します。
+
+### GET /api/v1/repos/:id/releases/:release_id/assets/:asset_id
+
+添付ファイルをダウンロードします（`Content-Disposition:
+attachment`）。ダウンロードのたびに `download_count` が
+加算されます。
+
+### DELETE /api/v1/repos/:id/releases/:release_id/assets/:asset_id
+
+添付ファイルを削除します。`200 {}` を返します。
+
+### GET /api/v1/repos/:id/archive?ref=<ref>&format=zip|tar.gz
+
+任意の ref（ブランチ / タグ / SHA、省略時はデフォルトブランチ）の
+ソースアーカイブをダウンロードします。`format` は `zip`
+（既定）または `tar.gz`。ファイル名とアーカイブ内の先頭
+ディレクトリは `<リポジトリ名>-<ref>` 形式です（ref の `/`
+などは `-` に置換）。生成は `git archive` のストリーミングで、
+大きなリポジトリでもメモリに載りません。ref が解決できない
+場合は `404` です。Web 側の同じ機能は
+`/:key/:repo/archive?ref=&format=` です。
 
 ## CI
 

@@ -2280,3 +2280,399 @@ pub async fn merge_pull(state: AppState, req: Request) -> Response {
         },
     }
 }
+
+// ---------- releases ----------
+//
+// GitHub Releases equivalent (DESIGN.md 5.43, docs/api.md).
+// Creation and every other write require a write role on the
+// repository's project; drafts are hidden from read-only members
+// on every endpoint, exactly like the web UI. Asset upload takes
+// the raw bytes as the request body with the file name in the
+// `?name=` query parameter (percent-encoded), the same
+// one-file-per-request shape as the CI artifact upload.
+
+use crate::db::{Release, ReleaseAsset};
+use crate::releases_web::{self, CreateReleaseError, NewRelease, MAX_ASSET_BYTES};
+
+fn release_asset_json(a: &ReleaseAsset) -> String {
+    format!(
+        "{{\"id\":{},\"release_id\":{},\"name\":{},\"size\":{},\
+         \"download_count\":{},\"content_type\":{},\"created_at\":{}{}}}",
+        a.id,
+        a.release_id,
+        jstr(&a.name),
+        a.size,
+        a.download_count,
+        jstr(&a.content_type),
+        a.created_at,
+        crate::web::iso_field("created_at", a.created_at)
+    )
+}
+
+fn release_json(conn: &db::Connection, r: &Release, project_key: &str) -> String {
+    let author = db::user_by_id(conn, r.author_id)
+        .ok()
+        .flatten()
+        .map(|u| u.login);
+    let assets: Vec<String> = db::list_release_assets(conn, r.id)
+        .unwrap_or_default()
+        .iter()
+        .map(release_asset_json)
+        .collect();
+    // Drafts report no publish time (GitHub does the same), even
+    // if the row still carries the stamp of an earlier publish.
+    let published_at = if r.is_draft { 0 } else { r.published_at };
+    format!(
+        "{{\"id\":{},\"repository_id\":{},\"project_key\":{},\"tag_name\":{},\
+         \"name\":{},\"body\":{},\"draft\":{},\"prerelease\":{},\
+         \"author_id\":{},\"author\":{},\
+         \"created_at\":{},\"updated_at\":{},\"published_at\":{},\"assets\":[{}]{}{}{}}}",
+        r.id,
+        r.repo_id,
+        jstr(project_key),
+        jstr(&r.tag_name),
+        jstr(&r.name),
+        jstr(&r.body),
+        r.is_draft,
+        r.is_prerelease,
+        r.author_id,
+        jopt_str(&author),
+        r.created_at,
+        r.updated_at,
+        published_at,
+        assets.join(","),
+        crate::web::iso_field("created_at", r.created_at),
+        crate::web::iso_field("updated_at", r.updated_at),
+        crate::web::iso_field("published_at", published_at)
+    )
+}
+
+/// `load_repo_for_api` plus the caller's role, in one auth pass
+/// (the release endpoints need the role for draft visibility,
+/// which the pull-request loader does not).
+fn load_repo_role(
+    state: &AppState,
+    req: &Request,
+    write: bool,
+) -> Result<(User, db::Project, Repository, String), Response> {
+    let (user, project, repo) = load_repo_for_api(state, req, write)?;
+    let role = {
+        let conn = state.db.lock().map_err(|_| api_err(500, "db error"))?;
+        db::member_role(&conn, project.id, &user)
+            .map_err(|_| api_err(500, "db error"))?
+            .unwrap_or_default()
+    };
+    Ok((user, project, repo, role))
+}
+
+/// Load the release named by `:release_id` under the already
+/// loaded repository, enforcing draft visibility for `role`.
+fn load_release_for_api(
+    state: &AppState,
+    repo: &Repository,
+    role: &str,
+    req: &Request,
+) -> Result<Release, Response> {
+    let release_id: i64 = req
+        .param("release_id")
+        .unwrap_or("")
+        .parse()
+        .map_err(|_| api_err(404, "release not found"))?;
+    let conn = state.db.lock().map_err(|_| api_err(500, "db error"))?;
+    let release = db::release_by_id(&conn, release_id)
+        .map_err(|_| api_err(500, "db error"))?
+        .ok_or_else(|| api_err(404, "release not found"))?;
+    if release.repo_id != repo.id || !releases_web::release_visible(&release, role) {
+        return Err(api_err(404, "release not found"));
+    }
+    Ok(release)
+}
+
+pub async fn list_releases(state: AppState, req: Request) -> Response {
+    let (_user, project, repo, role) = match load_repo_role(&state, &req, false) {
+        Ok(v) => v,
+        Err(r) => return r,
+    };
+    let conn = state.db.lock().unwrap();
+    let releases = match db::list_releases(&conn, repo.id) {
+        Ok(v) => v,
+        Err(_) => return api_err(500, "db error"),
+    };
+    let items: Vec<String> = releases
+        .iter()
+        .filter(|r| releases_web::release_visible(r, &role))
+        .map(|r| release_json(&conn, r, &project.key))
+        .collect();
+    api_json(200, format!("{{\"releases\":[{}]}}", items.join(",")))
+}
+
+pub async fn create_release(state: AppState, req: Request) -> Response {
+    let (user, project, repo, _role) = match load_repo_role(&state, &req, true) {
+        Ok(v) => v,
+        Err(r) => return r,
+    };
+    let body = String::from_utf8_lossy(req.body()).to_string();
+    let map = match parse_object(&body) {
+        Some(m) => m,
+        None => return api_err(400, "invalid JSON body"),
+    };
+    let tag_name = match get_str(&map, "tag_name") {
+        Some(t) if !t.trim().is_empty() => t,
+        _ => return api_err(400, "tag_name is required"),
+    };
+    let input = NewRelease {
+        tag_name,
+        name: get_str(&map, "name").unwrap_or_default(),
+        body: get_str(&map, "body").unwrap_or_default(),
+        draft: get_bool(&map, "draft").unwrap_or(false),
+        prerelease: get_bool(&map, "prerelease").unwrap_or(false),
+        target_commitish: get_str(&map, "target_commitish").unwrap_or_default(),
+    };
+    let disk = state.config.repos_dir.join(&repo.disk_path);
+    match releases_web::create_release(&state, &repo, &disk, user.id, &input) {
+        Ok(release) => {
+            let conn = state.db.lock().unwrap();
+            api_json(201, release_json(&conn, &release, &project.key))
+        }
+        Err(CreateReleaseError::Duplicate) => {
+            api_err(422, "a release already exists for this tag")
+        }
+        Err(CreateReleaseError::InvalidTag) => api_err(400, "invalid tag name"),
+        Err(CreateReleaseError::TargetMissing) => {
+            api_err(400, "tag or target_commitish does not resolve to a commit")
+        }
+        Err(CreateReleaseError::Db) => api_err(500, "db error"),
+    }
+}
+
+pub async fn get_release(state: AppState, req: Request) -> Response {
+    let (_user, project, repo, role) = match load_repo_role(&state, &req, false) {
+        Ok(v) => v,
+        Err(r) => return r,
+    };
+    let release = match load_release_for_api(&state, &repo, &role, &req) {
+        Ok(r) => r,
+        Err(r) => return r,
+    };
+    let conn = state.db.lock().unwrap();
+    api_json(200, release_json(&conn, &release, &project.key))
+}
+
+pub async fn get_release_by_tag(state: AppState, req: Request) -> Response {
+    let (_user, project, repo, role) = match load_repo_role(&state, &req, false) {
+        Ok(v) => v,
+        Err(r) => return r,
+    };
+    let tag = req.param("tag").unwrap_or("").to_string();
+    let conn = state.db.lock().unwrap();
+    let release = match db::release_by_tag(&conn, repo.id, &tag) {
+        Ok(Some(r)) if releases_web::release_visible(&r, &role) => r,
+        Ok(_) => return api_err(404, "release not found"),
+        Err(_) => return api_err(500, "db error"),
+    };
+    api_json(200, release_json(&conn, &release, &project.key))
+}
+
+pub async fn update_release(state: AppState, req: Request) -> Response {
+    let (_user, project, repo, role) = match load_repo_role(&state, &req, true) {
+        Ok(v) => v,
+        Err(r) => return r,
+    };
+    let release = match load_release_for_api(&state, &repo, &role, &req) {
+        Ok(r) => r,
+        Err(r) => return r,
+    };
+    let body = String::from_utf8_lossy(req.body()).to_string();
+    let map = match parse_object(&body) {
+        Some(m) => m,
+        None => return api_err(400, "invalid JSON body"),
+    };
+    let tag_name = get_str(&map, "tag_name").unwrap_or_else(|| release.tag_name.clone());
+    if !git_ops::valid_tag_name(tag_name.trim()) {
+        return api_err(400, "invalid tag name");
+    }
+    let name = get_str(&map, "name").unwrap_or_else(|| release.name.clone());
+    let body_text = get_str(&map, "body").unwrap_or_else(|| release.body.clone());
+    let draft = get_bool(&map, "draft").unwrap_or(release.is_draft);
+    let prerelease = get_bool(&map, "prerelease").unwrap_or(release.is_prerelease);
+    let conn = state.db.lock().unwrap();
+    match db::update_release(
+        &conn,
+        release.id,
+        tag_name.trim(),
+        &name,
+        &body_text,
+        draft,
+        prerelease,
+    ) {
+        Ok(()) => {
+            let updated = db::release_by_id(&conn, release.id)
+                .ok()
+                .flatten()
+                .unwrap_or(release);
+            api_json(200, release_json(&conn, &updated, &project.key))
+        }
+        Err(e) if e.to_string().contains("UNIQUE") => {
+            api_err(422, "a release already exists for this tag")
+        }
+        Err(_) => api_err(500, "db error"),
+    }
+}
+
+pub async fn delete_release(state: AppState, req: Request) -> Response {
+    let (_user, _project, repo, role) = match load_repo_role(&state, &req, true) {
+        Ok(v) => v,
+        Err(r) => return r,
+    };
+    let release = match load_release_for_api(&state, &repo, &role, &req) {
+        Ok(r) => r,
+        Err(r) => return r,
+    };
+    {
+        let conn = state.db.lock().unwrap();
+        if db::delete_release(&conn, release.id).is_err() {
+            return api_err(500, "db error");
+        }
+    }
+    releases_web::remove_asset_dir(&state.config.data_dir, release.id);
+    api_json(200, "{}".to_string())
+}
+
+pub async fn list_release_assets(state: AppState, req: Request) -> Response {
+    let (_user, _project, repo, role) = match load_repo_role(&state, &req, false) {
+        Ok(v) => v,
+        Err(r) => return r,
+    };
+    let release = match load_release_for_api(&state, &repo, &role, &req) {
+        Ok(r) => r,
+        Err(r) => return r,
+    };
+    let conn = state.db.lock().unwrap();
+    let assets = match db::list_release_assets(&conn, release.id) {
+        Ok(v) => v,
+        Err(_) => return api_err(500, "db error"),
+    };
+    let items: Vec<String> = assets.iter().map(release_asset_json).collect();
+    api_json(200, format!("{{\"assets\":[{}]}}", items.join(",")))
+}
+
+pub async fn upload_release_asset(state: AppState, req: Request) -> Response {
+    let (_user, _project, repo, role) = match load_repo_role(&state, &req, true) {
+        Ok(v) => v,
+        Err(r) => return r,
+    };
+    let release = match load_release_for_api(&state, &repo, &role, &req) {
+        Ok(r) => r,
+        Err(r) => return r,
+    };
+    let raw_name = req
+        .query_get("name")
+        .map(|s| s.to_string())
+        .or_else(|| req.headers.get("x-asset-name").map(|s| s.to_string()))
+        .unwrap_or_default();
+    if raw_name.trim().is_empty() {
+        return api_err(400, "asset name is required (?name=)");
+    }
+    let name = releases_web::sanitize_asset_name(&raw_name);
+    let body = req.body();
+    if body.is_empty() {
+        return api_err(400, "empty asset body");
+    }
+    if body.len() > MAX_ASSET_BYTES {
+        return api_err(413, "asset exceeds the per-file size limit");
+    }
+    let content_type = req
+        .headers
+        .get("content-type")
+        .unwrap_or("application/octet-stream")
+        .to_string();
+    match releases_web::store_asset(&state, release.id, &name, &content_type, body) {
+        Ok(asset) => api_json(201, release_asset_json(&asset)),
+        Err(_) => api_err(500, "could not store asset"),
+    }
+}
+
+pub async fn download_release_asset(state: AppState, req: Request) -> Response {
+    let (_user, _project, repo, role) = match load_repo_role(&state, &req, false) {
+        Ok(v) => v,
+        Err(r) => return r,
+    };
+    let release = match load_release_for_api(&state, &repo, &role, &req) {
+        Ok(r) => r,
+        Err(r) => return r,
+    };
+    let asset = match load_asset_for_api(&state, &repo, &release, &req) {
+        Ok(a) => a,
+        Err(r) => return r,
+    };
+    releases_web::serve_asset(&state, &asset).await
+}
+
+pub async fn delete_release_asset(state: AppState, req: Request) -> Response {
+    let (_user, _project, repo, role) = match load_repo_role(&state, &req, true) {
+        Ok(v) => v,
+        Err(r) => return r,
+    };
+    let release = match load_release_for_api(&state, &repo, &role, &req) {
+        Ok(r) => r,
+        Err(r) => return r,
+    };
+    let asset = match load_asset_for_api(&state, &repo, &release, &req) {
+        Ok(a) => a,
+        Err(r) => return r,
+    };
+    {
+        let conn = state.db.lock().unwrap();
+        if db::delete_release_asset(&conn, asset.id).is_err() {
+            return api_err(500, "db error");
+        }
+    }
+    let path = releases_web::asset_abs_path(&state.config.data_dir, release.id, asset.id);
+    let _ = std::fs::remove_file(path);
+    api_json(200, "{}".to_string())
+}
+
+fn load_asset_for_api(
+    state: &AppState,
+    _repo: &Repository,
+    release: &Release,
+    req: &Request,
+) -> Result<ReleaseAsset, Response> {
+    let asset_id: i64 = req
+        .param("asset_id")
+        .unwrap_or("")
+        .parse()
+        .map_err(|_| api_err(404, "asset not found"))?;
+    let conn = state.db.lock().map_err(|_| api_err(500, "db error"))?;
+    db::release_asset_by_id(&conn, asset_id)
+        .map_err(|_| api_err(500, "db error"))?
+        .filter(|a| a.release_id == release.id)
+        .ok_or_else(|| api_err(404, "asset not found"))
+}
+
+/// GET /api/v1/repos/:id/archive?ref=<ref>&format=zip|tar.gz —
+/// the source archive of any ref, streamed from `git archive`
+/// (the API counterpart of the web "Download ZIP").
+pub async fn download_archive(state: AppState, req: Request) -> Response {
+    let (_user, _project, repo, _role) = match load_repo_role(&state, &req, false) {
+        Ok(v) => v,
+        Err(r) => return r,
+    };
+    let refname = req
+        .query_get("ref")
+        .filter(|s| !s.is_empty())
+        .map(|s| s.to_string())
+        .unwrap_or_else(|| repo.default_branch.clone());
+    let format = if req.query_get("format") == Some("tar.gz") {
+        "tar.gz"
+    } else {
+        "zip"
+    };
+    let disk = state.config.repos_dir.join(&repo.disk_path);
+    let sha = match git_ops::resolve_commit(&disk, &refname) {
+        Some(s) => s,
+        None => return api_err(404, "ref not found"),
+    };
+    let (prefix, filename) = releases_web::archive_names(&repo.name, &refname, format);
+    releases_web::archive_response(&disk, &sha, format, &prefix, &filename).await
+}

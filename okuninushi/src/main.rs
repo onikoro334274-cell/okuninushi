@@ -138,6 +138,7 @@ mod kotoshironushi_web;
 mod kotoshironushi;
 mod sarutahiko;
 mod pulls_web;
+mod releases_web;
 mod replies_web;
 mod site_admin;
 mod users_admin;
@@ -153,6 +154,7 @@ mod wiki_web;
 mod workflow_def;
 mod workflow_web;
 mod access_log;
+mod ci_cron;
 mod export;
 mod repo_move;
 mod rescan;
@@ -610,6 +612,93 @@ fn build_router(state: AppState) -> Router {
                 async move { api::merge_pull(s, req).await }
             }
         })
+        // Releases (5.43): list / create / get / update / delete,
+        // asset upload + download, and streamed source archives.
+        // The asset upload takes the raw bytes as the body, so its
+        // route raises the body limit like the wiki attachment
+        // route does.
+        .route("GET", "/api/v1/repos/:id/releases", RouteOpts::default(), {
+            let s = state.clone();
+            move |req: Request| {
+                let s = s.clone();
+                async move { api::list_releases(s, req).await }
+            }
+        })
+        .route("POST", "/api/v1/repos/:id/releases", RouteOpts::default(), {
+            let s = state.clone();
+            move |req: Request| {
+                let s = s.clone();
+                async move { api::create_release(s, req).await }
+            }
+        })
+        .route("GET", "/api/v1/repos/:id/releases/:release_id", RouteOpts::default(), {
+            let s = state.clone();
+            move |req: Request| {
+                let s = s.clone();
+                async move { api::get_release(s, req).await }
+            }
+        })
+        .route("PATCH", "/api/v1/repos/:id/releases/:release_id", RouteOpts::default(), {
+            let s = state.clone();
+            move |req: Request| {
+                let s = s.clone();
+                async move { api::update_release(s, req).await }
+            }
+        })
+        .route("DELETE", "/api/v1/repos/:id/releases/:release_id", RouteOpts::default(), {
+            let s = state.clone();
+            move |req: Request| {
+                let s = s.clone();
+                async move { api::delete_release(s, req).await }
+            }
+        })
+        .route("GET", "/api/v1/repos/:id/releases/tags/:tag", RouteOpts::default(), {
+            let s = state.clone();
+            move |req: Request| {
+                let s = s.clone();
+                async move { api::get_release_by_tag(s, req).await }
+            }
+        })
+        .route("GET", "/api/v1/repos/:id/releases/:release_id/assets", RouteOpts::default(), {
+            let s = state.clone();
+            move |req: Request| {
+                let s = s.clone();
+                async move { api::list_release_assets(s, req).await }
+            }
+        })
+        .route(
+            "POST",
+            "/api/v1/repos/:id/releases/:release_id/assets",
+            RouteOpts { body_limit: 128 * 1024 * 1024, streaming_body: false },
+            {
+                let s = state.clone();
+                move |req: Request| {
+                    let s = s.clone();
+                    async move { api::upload_release_asset(s, req).await }
+                }
+            },
+        )
+        .route("GET", "/api/v1/repos/:id/releases/:release_id/assets/:asset_id", RouteOpts::default(), {
+            let s = state.clone();
+            move |req: Request| {
+                let s = s.clone();
+                async move { api::download_release_asset(s, req).await }
+            }
+        })
+        .route("DELETE", "/api/v1/repos/:id/releases/:release_id/assets/:asset_id", RouteOpts::default(), {
+            let s = state.clone();
+            move |req: Request| {
+                let s = s.clone();
+                async move { api::delete_release_asset(s, req).await }
+            }
+        })
+        .route("GET", "/api/v1/repos/:id/archive", RouteOpts::default(), {
+            let s = state.clone();
+            move |req: Request| {
+                let s = s.clone();
+                async move { api::download_archive(s, req).await }
+            }
+        })
         // CI/CD: the runner API accepts runner tokens
         // only; the pipeline REST endpoints use normal API auth.
         .route("POST", "/api/v1/ci/runners/heartbeat", RouteOpts::default(), {
@@ -824,6 +913,10 @@ fn build_router(state: AppState) -> Router {
         .post("/:key/settings/ci_variables", h(&state, hayatama_web::ci_variable_upsert))
         .post("/:key/settings/ci_variables/delete", h(&state, hayatama_web::ci_variable_delete))
         .post("/:key/settings/ci_required", h(&state, hayatama_web::ci_required_update))
+        // CI schedules (cron triggers), on the settings page.
+        .post("/:key/settings/ci_schedules", h(&state, hayatama_web::ci_schedule_create))
+        .post("/:key/settings/ci_schedules/toggle", h(&state, hayatama_web::ci_schedule_toggle))
+        .post("/:key/settings/ci_schedules/delete", h(&state, hayatama_web::ci_schedule_delete))
         // Human branch protection, on the settings page.
         .post("/:key/settings/branch_protection", h(&state, hayatama_web::branch_protection_update))
         // Automation + webhooks, on the settings page.
@@ -896,6 +989,30 @@ fn build_router(state: AppState) -> Router {
         // Branches + pull requests.
         .get("/:key/:repo/branches", h(&state, pulls_web::branches_page))
         .get("/:key/:repo/tags", h(&state, pulls_web::tags_page))
+        // Releases (5.43) + source archive download. The
+        // literal `releases` / `archive` segments win over the
+        // repository browser's paths, like `pipelines` does.
+        .get("/:key/:repo/archive", h(&state, releases_web::archive_download))
+        .get("/:key/:repo/releases", h(&state, releases_web::releases_page))
+        .get("/:key/:repo/releases/new", h(&state, releases_web::release_new_page))
+        .post("/:key/:repo/releases", h(&state, releases_web::release_create_submit))
+        .get("/:key/:repo/releases/id/:rid", h(&state, releases_web::release_detail_by_id))
+        .get("/:key/:repo/releases/:tag", h(&state, releases_web::release_detail_by_tag))
+        .post("/:key/:repo/releases/:rid/publish", h(&state, releases_web::release_publish_submit))
+        .post("/:key/:repo/releases/:rid/delete", h(&state, releases_web::release_delete_submit))
+        .get("/:key/:repo/releases/:rid/assets/:aid", h(&state, releases_web::release_asset_download))
+        .route(
+            "POST",
+            "/:key/:repo/releases/:rid/assets",
+            RouteOpts { body_limit: 128 * 1024 * 1024, streaming_body: false },
+            {
+                let s = state.clone();
+                move |req: Request| {
+                    let s = s.clone();
+                    async move { releases_web::release_asset_upload_submit(s, req).await }
+                }
+            },
+        )
         .get("/:key/:repo/pulls", h(&state, pulls_web::pulls_list_page))
         .get("/:key/:repo/pulls/new", h(&state, pulls_web::pulls_new_page))
         .post("/:key/:repo/pulls", h(&state, pulls_web::pulls_create_submit))

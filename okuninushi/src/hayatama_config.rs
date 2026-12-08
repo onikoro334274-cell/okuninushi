@@ -167,8 +167,9 @@ fn scan_lines(text: &str) -> Result<Vec<Line>, CiConfigError> {
 // ---------------------------------------------------------------- parser
 
 /// Deepest allowed indent: root map (0), section map (2), job map
-/// (4), job sub-map / list items (6).
-const MAX_INDENT: usize = 6;
+/// (4), job sub-map / list items (6), the fields of a `services:`
+/// entry (8), and a service's `env` entries (10).
+const MAX_INDENT: usize = 10;
 
 struct Parser<'a> {
     lines: &'a [Line],
@@ -455,6 +456,24 @@ pub const MAX_STAGES: usize = 10;
 pub const MAX_SCRIPT_LINES: usize = 50;
 pub const DEFAULT_TIMEOUT_MINUTES: i64 = 30;
 pub const MAX_TIMEOUT_MINUTES: i64 = 120;
+/// Matrix limits (DESIGN.md 5.44): at most 4 keys, 8 values per
+/// key and 32 combinations per job, so one job can never fan out
+/// without bound.
+pub const MAX_MATRIX_KEYS: usize = 4;
+pub const MAX_MATRIX_VALUES: usize = 8;
+pub const MAX_MATRIX_COMBOS: usize = 32;
+/// Total job rows one pipeline may create after matrix expansion.
+pub const MAX_EXPANDED_JOBS: usize = 64;
+pub const MAX_DEPENDS_ON: usize = 10;
+pub const MAX_RETRY: i64 = 5;
+pub const MAX_SERVICES: usize = 5;
+pub const MAX_CACHE_PATHS: usize = 20;
+/// Isolation limits (DESIGN.md 5.45): the image name follows the
+/// Torifune image-name rules; cpu is a core count and pids a plain
+/// process count, both capped well above any sane CI job.
+pub const MAX_IMAGE_NAME_LEN: usize = 128;
+pub const MAX_LIMIT_CPU: f64 = 1024.0;
+pub const MAX_LIMIT_PIDS: i64 = 1_000_000;
 
 /// Artifact declaration of one job: paths (relative to
 /// the checkout, glob patterns allowed) the runner uploads when the
@@ -463,6 +482,109 @@ pub const MAX_TIMEOUT_MINUTES: i64 = 120;
 pub struct CiArtifactsDef {
     pub paths: Vec<String>,
     pub expire_in_days: Option<i64>,
+}
+
+/// The status gate of a job's `when:` (DESIGN.md 5.44). `Success`
+/// is the historical behaviour: the job runs when everything
+/// before it succeeded. `Always` runs once everything before it is
+/// finished, whatever the outcome. `Failure` runs only when
+/// something before it failed (cleanup / notification jobs).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum WhenStatus {
+    Success,
+    Always,
+    Failure,
+}
+
+impl WhenStatus {
+    pub fn as_str(&self) -> &'static str {
+        match self {
+            WhenStatus::Success => "success",
+            WhenStatus::Always => "always",
+            WhenStatus::Failure => "failure",
+        }
+    }
+
+    pub fn parse(s: &str) -> Option<WhenStatus> {
+        match s {
+            "success" => Some(WhenStatus::Success),
+            "always" => Some(WhenStatus::Always),
+            "failure" => Some(WhenStatus::Failure),
+            _ => None,
+        }
+    }
+}
+
+/// A job's `when:` conditions (DESIGN.md 5.44). Every present
+/// condition must hold for the job to be part of a pipeline; the
+/// status gate is evaluated later, at claim/recompute time.
+#[derive(Debug, Clone, PartialEq)]
+pub struct CiWhen {
+    /// Pipeline events the job runs for (push / pull_request /
+    /// manual / tag / schedule).
+    pub events: Option<Vec<String>>,
+    /// Branch patterns, same syntax as the job-level `branches`.
+    pub branches: Option<Vec<String>>,
+    /// Tag patterns (only meaningful for tag pipelines).
+    pub tags: Option<Vec<String>>,
+    /// Changed-path globs (see `path_matches`).
+    pub paths: Option<Vec<String>>,
+    pub status: WhenStatus,
+}
+
+impl Default for CiWhen {
+    fn default() -> Self {
+        CiWhen {
+            events: None,
+            branches: None,
+            tags: None,
+            paths: None,
+            status: WhenStatus::Success,
+        }
+    }
+}
+
+/// A job's `cache:` declaration (DESIGN.md 5.44): the runner keeps
+/// the listed checkout-relative paths in a per-repository cache
+/// directory on the runner host, keyed by `key` (which may embed
+/// `{branch}` and `{sha}` placeholders). `restore_keys` are key
+/// prefixes tried, in order, when the exact key is missing.
+#[derive(Debug, Clone, PartialEq)]
+pub struct CiCacheDef {
+    pub key: String,
+    pub restore_keys: Vec<String>,
+    pub paths: Vec<String>,
+}
+
+/// A job's `services:` entry (DESIGN.md 5.44): a helper process
+/// the runner starts next to the job (process model — no
+/// containers), waits for `port` to accept a connection when one
+/// is given, and stops when the job ends.
+#[derive(Debug, Clone, PartialEq)]
+pub struct CiServiceDef {
+    pub name: String,
+    pub command: String,
+    pub env: Vec<(String, String)>,
+    pub port: Option<i64>,
+    pub wait_secs: i64,
+}
+
+/// A job's isolation declaration (DESIGN.md 5.45): run the job's
+/// steps inside a Torifune container instead of directly on the
+/// runner host. `image` names a rootfs the runner host prepared
+/// beforehand (`torifune import`); the limits are optional and map
+/// onto Torifune's cgroup limits. Present only when the job writes
+/// `isolation: torifune` — absence is the historical shell
+/// execution, unchanged.
+#[derive(Debug, Clone, PartialEq)]
+pub struct CiIsolationDef {
+    pub image: String,
+    /// Memory limit in bytes (`memory.max`).
+    pub memory_bytes: Option<u64>,
+    /// CPU quota in cores (1.0 = one full core).
+    pub cpu: Option<f64>,
+    /// Process-count limit (`pids.max`).
+    pub pids: Option<i64>,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -484,6 +606,22 @@ pub struct CiJobDef {
     pub branches: Option<Vec<String>>,
     pub branches_ignore: Option<Vec<String>>,
     pub env: Vec<(String, String)>,
+    /// Names of jobs that must finish before this job may start
+    /// (DESIGN.md 5.44). Naming a matrix job depends on all of its
+    /// instances.
+    pub depends_on: Vec<String>,
+    pub when: CiWhen,
+    /// Matrix dimensions in declaration order: key -> values. The
+    /// job expands to one pipeline job per combination.
+    pub matrix: Vec<(String, Vec<String>)>,
+    /// Extra attempts of the script after a failure (0 = the
+    /// historical single attempt).
+    pub retry: i64,
+    pub cache: Option<CiCacheDef>,
+    pub services: Vec<CiServiceDef>,
+    /// Step isolation (DESIGN.md 5.45): `isolation: torifune`
+    /// plus its `image` / `limits`. None = run on the runner host.
+    pub isolation: Option<CiIsolationDef>,
     /// 0-based position within the effective stage order.
     pub stage_index: usize,
 }
@@ -534,6 +672,153 @@ impl CiConfig {
             && (self.tag_patterns.is_empty()
                 || self.tag_patterns.iter().any(|p| branch_matches(p, tag)))
     }
+
+    /// The context a job selection runs against (DESIGN.md 5.44):
+    /// the pipeline's event, the branch (or tag) it targets, and
+    /// the paths the head commit changed.
+    pub fn select_jobs(&self, event: &str, branch: &str, changed_paths: &[String]) -> Vec<ExpandedJob> {
+        let mut out = Vec::new();
+        for (idx, job) in self.jobs.iter().enumerate() {
+            if !Self::job_selected(job, event, branch, changed_paths) {
+                continue;
+            }
+            out.extend(expand_job(job, idx));
+        }
+        out
+    }
+
+    /// Branch filters (legacy keys and `when.branches`), the
+    /// `when` event/tag/path conditions. Tag pipelines historically
+    /// ignore the branch-oriented filters — the config-level
+    /// `tags:` glob already selected them — but `when.events`,
+    /// `when.tags` and `when.paths` still apply there.
+    fn job_selected(job: &CiJobDef, event: &str, branch: &str, changed_paths: &[String]) -> bool {
+        if event != "tag" {
+            if !Self::job_applies(job, branch) {
+                return false;
+            }
+            if let Some(branches) = &job.when.branches {
+                if !branches.iter().any(|p| branch_matches(p, branch)) {
+                    return false;
+                }
+            }
+        } else if let Some(tags) = &job.when.tags {
+            if !tags.iter().any(|p| branch_matches(p, branch)) {
+                return false;
+            }
+        }
+        if let Some(events) = &job.when.events {
+            if !events.iter().any(|e| e == event) {
+                return false;
+            }
+        }
+        if let Some(paths) = &job.when.paths {
+            if !changed_paths
+                .iter()
+                .any(|cp| paths.iter().any(|p| path_matches(p, cp)))
+            {
+                return false;
+            }
+        }
+        true
+    }
+}
+
+/// One concrete pipeline job after matrix expansion: the job
+/// definition plus, for matrix jobs, the display name (with the
+/// combination appended) and the combination's values (which the
+/// runner receives as environment variables).
+#[derive(Debug, Clone, PartialEq)]
+pub struct ExpandedJob {
+    /// Index into `CiConfig.jobs`.
+    pub def_index: usize,
+    pub name: String,
+    pub matrix: Vec<(String, String)>,
+}
+
+/// Expand one job definition into its matrix instances (a single
+/// instance with an empty combination when the job declares no
+/// matrix). `def_index` is the definition's position in
+/// `CiConfig.jobs`.
+pub fn expand_job(job: &CiJobDef, def_index: usize) -> Vec<ExpandedJob> {
+    if job.matrix.is_empty() {
+        return vec![ExpandedJob {
+            def_index,
+            name: job.name.clone(),
+            matrix: Vec::new(),
+        }];
+    }
+    let mut combos: Vec<Vec<(String, String)>> = vec![Vec::new()];
+    for (key, values) in &job.matrix {
+        let mut next = Vec::new();
+        for combo in &combos {
+            for v in values {
+                let mut c = combo.clone();
+                c.push((key.clone(), v.clone()));
+                next.push(c);
+            }
+        }
+        combos = next;
+    }
+    combos
+        .into_iter()
+        .map(|combo| {
+            let suffix = combo
+                .iter()
+                .map(|(k, v)| format!("{k}={v}"))
+                .collect::<Vec<_>>()
+                .join(", ");
+            ExpandedJob {
+                def_index,
+                name: format!("{} ({suffix})", job.name),
+                matrix: combo,
+            }
+        })
+        .collect()
+}
+
+/// Changed-path glob for `when.paths` (DESIGN.md 5.44): `*`
+/// matches any run of characters except `/`, `**` matches any run
+/// including `/`, a trailing `/` matches everything under that
+/// directory, and anything else must match exactly.
+pub fn path_matches(pattern: &str, path: &str) -> bool {
+    if let Some(dir) = pattern.strip_suffix('/') {
+        return path.starts_with(&format!("{dir}/")) || path == dir;
+    }
+    glob_match(pattern.as_bytes(), path.as_bytes())
+}
+
+fn glob_match(pat: &[u8], text: &[u8]) -> bool {
+    if pat.is_empty() {
+        return text.is_empty();
+    }
+    if pat.starts_with(b"**") {
+        // `**` (optionally followed by `/`) matches across `/`.
+        let rest = if pat.len() > 2 && pat[2] == b'/' { &pat[3..] } else { &pat[2..] };
+        for skip in 0..=text.len() {
+            if glob_match(rest, &text[skip..]) {
+                return true;
+            }
+        }
+        return false;
+    }
+    if pat[0] == b'*' {
+        let rest = &pat[1..];
+        let mut i = 0;
+        loop {
+            if glob_match(rest, &text[i..]) {
+                return true;
+            }
+            if i >= text.len() || text[i] == b'/' {
+                return false;
+            }
+            i += 1;
+        }
+    }
+    if text.is_empty() || pat[0] != text[0] {
+        return false;
+    }
+    glob_match(&pat[1..], &text[1..])
 }
 
 /// Branch pattern: exact match, a trailing `/*` prefix wildcard
@@ -810,6 +1095,15 @@ pub fn parse_config(text: &str) -> Result<CiConfig, CiConfigError> {
         "branches",
         "branches_ignore",
         "env",
+        "depends_on",
+        "when",
+        "matrix",
+        "retry",
+        "cache",
+        "services",
+        "isolation",
+        "image",
+        "limits",
     ];
     let mut jobs: Vec<CiJobDef> = Vec::new();
     for (name, job_node, job_line) in job_entries {
@@ -918,6 +1212,68 @@ pub fn parse_config(text: &str) -> Result<CiConfig, CiConfigError> {
             Some(n) => flat_string_map(n, "env")?,
             None => Vec::new(),
         };
+        // depends_on: names of jobs that must finish first. The
+        // names are resolved (existence, stage order, cycles)
+        // after every job has been parsed.
+        let mut depends_on: Vec<String> = Vec::new();
+        if let Some(n) = map_get(fields, "depends_on") {
+            for (d, l) in scalar_list(n, "depends_on")? {
+                if d.is_empty() {
+                    return Err(CiConfigError::new(
+                        l,
+                        format!("job '{name}': depends_on entries must not be empty"),
+                    ));
+                }
+                if depends_on.contains(&d) {
+                    return Err(CiConfigError::new(
+                        l,
+                        format!("job '{name}': duplicate depends_on entry '{d}'"),
+                    ));
+                }
+                depends_on.push(d);
+            }
+            if depends_on.len() > MAX_DEPENDS_ON {
+                return Err(CiConfigError::new(
+                    n.line(),
+                    format!("job '{name}': depends_on must have at most {MAX_DEPENDS_ON} entries"),
+                ));
+            }
+        }
+        let when = match map_get(fields, "when") {
+            Some(n) => parse_when(n, name)?,
+            None => CiWhen::default(),
+        };
+        let matrix = match map_get(fields, "matrix") {
+            Some(n) => parse_matrix(n, name)?,
+            None => Vec::new(),
+        };
+        let retry = match map_get(fields, "retry") {
+            Some(n) => match as_scalar(n, "retry")? {
+                Scalar::Int(v) if (0..=MAX_RETRY).contains(v) => *v,
+                Scalar::Int(v) => {
+                    return Err(CiConfigError::new(
+                        n.line(),
+                        format!("job '{name}': retry must be between 0 and {MAX_RETRY} (got {v})"),
+                    ))
+                }
+                _ => {
+                    return Err(CiConfigError::new(
+                        n.line(),
+                        format!("job '{name}': retry must be an integer"),
+                    ))
+                }
+            },
+            None => 0,
+        };
+        let cache = match map_get(fields, "cache") {
+            Some(n) => Some(parse_cache(n, name)?),
+            None => None,
+        };
+        let services = match map_get(fields, "services") {
+            Some(n) => parse_services(n, name)?,
+            None => Vec::new(),
+        };
+        let isolation = parse_isolation(fields, name)?;
         jobs.push(CiJobDef {
             name: name.clone(),
             stage,
@@ -930,6 +1286,13 @@ pub fn parse_config(text: &str) -> Result<CiConfig, CiConfigError> {
             branches,
             branches_ignore,
             env,
+            depends_on,
+            when,
+            matrix,
+            retry,
+            cache,
+            services,
+            isolation,
             stage_index: 0,
         });
     }
@@ -938,7 +1301,15 @@ pub fn parse_config(text: &str) -> Result<CiConfig, CiConfigError> {
     // entry must name another job of this pipeline (a job cannot
     // download its own artifacts). Whether the named job actually
     // produced artifacts is a runtime question (see ci-guide.md).
+    // Matrix jobs take no part in downloads on either side: an
+    // instance's artifacts would be ambiguous across combinations.
     for j in &jobs {
+        if !j.matrix.is_empty() && !j.downloads.is_empty() {
+            return Err(CiConfigError::new(
+                jobs_node.line(),
+                format!("job '{}': downloads cannot be combined with matrix", j.name),
+            ));
+        }
         for d in &j.downloads {
             if *d == j.name {
                 return Err(CiConfigError::new(
@@ -946,11 +1317,24 @@ pub fn parse_config(text: &str) -> Result<CiConfig, CiConfigError> {
                     format!("job '{}': downloads cannot name the job itself", j.name),
                 ));
             }
-            if !jobs.iter().any(|o| o.name == *d) {
-                return Err(CiConfigError::new(
-                    jobs_node.line(),
-                    format!("job '{}': downloads names unknown job '{d}'", j.name),
-                ));
+            match jobs.iter().find(|o| o.name == *d) {
+                None => {
+                    return Err(CiConfigError::new(
+                        jobs_node.line(),
+                        format!("job '{}': downloads names unknown job '{d}'", j.name),
+                    ));
+                }
+                Some(target) if !target.matrix.is_empty() => {
+                    return Err(CiConfigError::new(
+                        jobs_node.line(),
+                        format!(
+                            "job '{}': downloads cannot name matrix job '{d}' \
+                             (its artifacts differ per combination)",
+                            j.name
+                        ),
+                    ));
+                }
+                _ => {}
             }
         }
     }
@@ -981,6 +1365,98 @@ pub fn parse_config(text: &str) -> Result<CiConfig, CiConfigError> {
     };
     for j in &mut jobs {
         j.stage_index = stages.iter().position(|s| *s == j.stage).unwrap_or(0);
+    }
+
+    // depends_on resolution (DESIGN.md 5.44): every entry must
+    // name another job, in the same or an earlier stage, and the
+    // same-stage subgraph must be acyclic (across stages the stage
+    // order already forbids cycles).
+    for j in &jobs {
+        for d in &j.depends_on {
+            if *d == j.name {
+                return Err(CiConfigError::new(
+                    jobs_node.line(),
+                    format!("job '{}': depends_on cannot name the job itself", j.name),
+                ));
+            }
+            match jobs.iter().find(|o| o.name == *d) {
+                None => {
+                    return Err(CiConfigError::new(
+                        jobs_node.line(),
+                        format!("job '{}': depends_on names unknown job '{d}'", j.name),
+                    ));
+                }
+                Some(target) if target.stage_index > j.stage_index => {
+                    return Err(CiConfigError::new(
+                        jobs_node.line(),
+                        format!(
+                            "job '{}': depends_on '{d}' is in a later stage \
+                             ('{}' after '{}'); dependencies must be in the \
+                             same or an earlier stage",
+                            j.name, target.stage, j.stage
+                        ),
+                    ));
+                }
+                _ => {}
+            }
+        }
+    }
+    {
+        // Cycle check over the full dependency graph (iterative
+        // DFS with a visiting stack).
+        let index_of = |name: &str| jobs.iter().position(|o| o.name == name).unwrap_or(usize::MAX);
+        let mut state = vec![0u8; jobs.len()]; // 0=unseen 1=in-stack 2=done
+        for start in 0..jobs.len() {
+            if state[start] != 0 {
+                continue;
+            }
+            let mut stack: Vec<(usize, usize)> = vec![(start, 0)];
+            state[start] = 1;
+            while let Some(&mut (node, ref mut child)) = stack.last_mut() {
+                if *child < jobs[node].depends_on.len() {
+                    let dep = jobs[node].depends_on[*child].clone();
+                    *child += 1;
+                    let di = index_of(&dep);
+                    if di == usize::MAX {
+                        continue;
+                    }
+                    if state[di] == 1 {
+                        return Err(CiConfigError::new(
+                            jobs_node.line(),
+                            format!(
+                                "job '{}': depends_on forms a cycle (via '{dep}')",
+                                jobs[node].name
+                            ),
+                        ));
+                    }
+                    if state[di] == 0 {
+                        state[di] = 1;
+                        stack.push((di, 0));
+                    }
+                } else {
+                    state[node] = 2;
+                    stack.pop();
+                }
+            }
+        }
+    }
+    // The matrix expansion of the whole file stays bounded.
+    let expanded_total: usize = jobs
+        .iter()
+        .map(|j| {
+            j.matrix
+                .iter()
+                .fold(1usize, |acc, (_, values)| acc * values.len())
+        })
+        .sum();
+    if expanded_total > MAX_EXPANDED_JOBS {
+        return Err(CiConfigError::new(
+            jobs_node.line(),
+            format!(
+                "the jobs expand to {expanded_total} pipeline jobs \
+                 (max {MAX_EXPANDED_JOBS}); reduce the matrix sizes"
+            ),
+        ));
     }
 
     Ok(CiConfig {
@@ -1050,6 +1526,576 @@ fn parse_artifacts(node: &Node, job: &str) -> Result<CiArtifactsDef, CiConfigErr
         None => None,
     };
     Ok(CiArtifactsDef { paths, expire_in_days })
+}
+
+/// A valid environment-variable name (matrix keys become env
+/// vars, so they follow the shell's rules).
+fn valid_env_name(name: &str) -> bool {
+    let mut chars = name.chars();
+    match chars.next() {
+        Some(c) if c.is_ascii_alphabetic() || c == '_' => {}
+        _ => return false,
+    }
+    name.len() <= 64 && chars.all(|c| c.is_ascii_alphanumeric() || c == '_')
+}
+
+/// Checkout-relative paths (cache paths share the artifacts
+/// rules): non-empty, relative, no `..` segments.
+fn check_rel_paths(
+    node: &Node,
+    job: &str,
+    what: &str,
+) -> Result<Vec<String>, CiConfigError> {
+    let mut paths = Vec::new();
+    for (p, l) in scalar_list(node, what)? {
+        if p.is_empty() || p.starts_with('/') || p.split('/').any(|seg| seg == "..") {
+            return Err(CiConfigError::new(
+                l,
+                format!("job '{job}': {what} must be relative and stay inside the checkout (got '{p}')"),
+            ));
+        }
+        paths.push(p);
+    }
+    Ok(paths)
+}
+
+/// Parse a job's `when:` map (DESIGN.md 5.44): `events`,
+/// `branches`, `tags`, `paths` lists and the `status` gate.
+fn parse_when(node: &Node, job: &str) -> Result<CiWhen, CiConfigError> {
+    let Node::Map(entries, _) = node else {
+        return Err(CiConfigError::new(
+            node.line(),
+            format!("job '{job}': when must be a map (events / branches / tags / paths / status)"),
+        ));
+    };
+    const WHEN_KEYS: &[&str] = &["events", "branches", "tags", "paths", "status"];
+    for (k, _, l) in entries {
+        if !WHEN_KEYS.contains(&k.as_str()) {
+            return Err(CiConfigError::new(
+                *l,
+                format!("unknown key '{k}' in when of job '{job}' (events / branches / tags / paths / status)"),
+            ));
+        }
+    }
+    let mut when = CiWhen::default();
+    if let Some(n) = map_get(entries, "events") {
+        let mut events = Vec::new();
+        for (e, l) in scalar_list(n, "when.events")? {
+            match e.as_str() {
+                "push" | "pull_request" | "manual" | "tag" | "schedule" => events.push(e),
+                other => {
+                    return Err(CiConfigError::new(
+                        l,
+                        format!(
+                            "job '{job}': unknown event '{other}' in when.events \
+                             (push / pull_request / manual / tag / schedule)"
+                        ),
+                    ))
+                }
+            }
+        }
+        when.events = Some(events);
+    }
+    for (key, slot) in [
+        ("branches", &mut when.branches),
+        ("tags", &mut when.tags),
+    ] {
+        if let Some(n) = map_get(entries, key) {
+            let mut pats = Vec::new();
+            for (p, l) in scalar_list(n, "when list")? {
+                if p.is_empty() {
+                    return Err(CiConfigError::new(
+                        l,
+                        format!("job '{job}': when.{key} patterns must not be empty"),
+                    ));
+                }
+                pats.push(p);
+            }
+            *slot = Some(pats);
+        }
+    }
+    if let Some(n) = map_get(entries, "paths") {
+        let paths = check_rel_paths(n, job, "when.paths")?;
+        if paths.is_empty() {
+            return Err(CiConfigError::new(
+                n.line(),
+                format!("job '{job}': when.paths must not be empty"),
+            ));
+        }
+        when.paths = Some(paths);
+    }
+    if let Some(n) = map_get(entries, "status") {
+        match as_scalar(n, "when.status")? {
+            Scalar::Str(s) => {
+                when.status = WhenStatus::parse(s).ok_or_else(|| {
+                    CiConfigError::new(
+                        n.line(),
+                        format!(
+                            "job '{job}': when.status must be success, always or failure (got '{s}')"
+                        ),
+                    )
+                })?;
+            }
+            _ => {
+                return Err(CiConfigError::new(
+                    n.line(),
+                    format!("job '{job}': when.status must be success, always or failure"),
+                ))
+            }
+        }
+    }
+    Ok(when)
+}
+
+/// Parse a job's `matrix:` map: dimension name -> value list.
+/// Keys become environment variables for the instance, so they
+/// must be valid env names.
+fn parse_matrix(node: &Node, job: &str) -> Result<Vec<(String, Vec<String>)>, CiConfigError> {
+    let Node::Map(entries, _) = node else {
+        return Err(CiConfigError::new(
+            node.line(),
+            format!("job '{job}': matrix must be a map of dimension -> values"),
+        ));
+    };
+    if entries.is_empty() || entries.len() > MAX_MATRIX_KEYS {
+        return Err(CiConfigError::new(
+            node.line(),
+            format!("job '{job}': matrix must have between 1 and {MAX_MATRIX_KEYS} dimensions"),
+        ));
+    }
+    let mut matrix: Vec<(String, Vec<String>)> = Vec::new();
+    let mut combos = 1usize;
+    for (key, vnode, l) in entries {
+        if !valid_env_name(key) {
+            return Err(CiConfigError::new(
+                *l,
+                format!(
+                    "job '{job}': matrix key '{key}' is not a valid environment variable name"
+                ),
+            ));
+        }
+        let mut values = Vec::new();
+        for (v, vl) in scalar_list(vnode, "matrix values")? {
+            if v.is_empty() {
+                return Err(CiConfigError::new(
+                    vl,
+                    format!("job '{job}': matrix values must not be empty"),
+                ));
+            }
+            if values.contains(&v) {
+                return Err(CiConfigError::new(
+                    vl,
+                    format!("job '{job}': duplicate matrix value '{v}' for '{key}'"),
+                ));
+            }
+            values.push(v);
+        }
+        if values.is_empty() || values.len() > MAX_MATRIX_VALUES {
+            return Err(CiConfigError::new(
+                vnode.line(),
+                format!(
+                    "job '{job}': matrix dimension '{key}' must have between 1 and {MAX_MATRIX_VALUES} values"
+                ),
+            ));
+        }
+        combos *= values.len();
+        matrix.push((key.clone(), values));
+    }
+    if combos > MAX_MATRIX_COMBOS {
+        return Err(CiConfigError::new(
+            node.line(),
+            format!(
+                "job '{job}': matrix expands to {combos} combinations (max {MAX_MATRIX_COMBOS})"
+            ),
+        ));
+    }
+    Ok(matrix)
+}
+
+/// Parse a job's `cache:` map: `key` (required), `restore_keys`
+/// and `paths` (required, checkout-relative).
+fn parse_cache(node: &Node, job: &str) -> Result<CiCacheDef, CiConfigError> {
+    let Node::Map(entries, _) = node else {
+        return Err(CiConfigError::new(
+            node.line(),
+            format!("job '{job}': cache must be a map with 'key', 'paths' and optional 'restore_keys'"),
+        ));
+    };
+    for (k, _, l) in entries {
+        if k != "key" && k != "restore_keys" && k != "paths" {
+            return Err(CiConfigError::new(
+                *l,
+                format!("unknown key '{k}' in cache of job '{job}' (key / restore_keys / paths)"),
+            ));
+        }
+    }
+    let key_node = map_get(entries, "key").ok_or_else(|| {
+        CiConfigError::new(node.line(), format!("job '{job}': cache.key is required"))
+    })?;
+    let key = match as_scalar(key_node, "cache.key")? {
+        Scalar::Str(s) if !s.trim().is_empty() && s.len() <= 200 => s.clone(),
+        _ => {
+            return Err(CiConfigError::new(
+                key_node.line(),
+                format!("job '{job}': cache.key must be a non-empty string of at most 200 characters"),
+            ))
+        }
+    };
+    let mut restore_keys = Vec::new();
+    if let Some(n) = map_get(entries, "restore_keys") {
+        for (rk, l) in scalar_list(n, "cache.restore_keys")? {
+            if rk.is_empty() || rk.len() > 200 {
+                return Err(CiConfigError::new(
+                    l,
+                    format!("job '{job}': cache.restore_keys entries must be 1-200 characters"),
+                ));
+            }
+            restore_keys.push(rk);
+        }
+        if restore_keys.len() > 10 {
+            return Err(CiConfigError::new(
+                n.line(),
+                format!("job '{job}': cache.restore_keys must have at most 10 entries"),
+            ));
+        }
+    }
+    let paths_node = map_get(entries, "paths").ok_or_else(|| {
+        CiConfigError::new(node.line(), format!("job '{job}': cache.paths is required"))
+    })?;
+    let paths = check_rel_paths(paths_node, job, "cache.paths")?;
+    if paths.is_empty() || paths.len() > MAX_CACHE_PATHS {
+        return Err(CiConfigError::new(
+            paths_node.line(),
+            format!("job '{job}': cache.paths must have between 1 and {MAX_CACHE_PATHS} entries"),
+        ));
+    }
+    Ok(CiCacheDef { key, restore_keys, paths })
+}
+
+/// Parse a job's `services:` map: service name -> {command
+/// (required), env, port, wait}. The command is a single shell
+/// string (a block scalar gives a multi-line start script).
+fn parse_services(node: &Node, job: &str) -> Result<Vec<CiServiceDef>, CiConfigError> {
+    let Node::Map(entries, _) = node else {
+        return Err(CiConfigError::new(
+            node.line(),
+            format!("job '{job}': services must be a map of name -> settings"),
+        ));
+    };
+    if entries.is_empty() || entries.len() > MAX_SERVICES {
+        return Err(CiConfigError::new(
+            node.line(),
+            format!("job '{job}': services must have between 1 and {MAX_SERVICES} entries"),
+        ));
+    }
+    let mut services = Vec::new();
+    for (name, snode, sline) in entries {
+        if name.is_empty() || name.len() > 64 {
+            return Err(CiConfigError::new(
+                *sline,
+                format!("job '{job}': service names must be 1-64 characters"),
+            ));
+        }
+        let Node::Map(fields, _) = snode else {
+            return Err(CiConfigError::new(
+                *sline,
+                format!("job '{job}': service '{name}' must be a map with a 'command'"),
+            ));
+        };
+        for (k, _, l) in fields {
+            if !["command", "env", "port", "wait"].contains(&k.as_str()) {
+                return Err(CiConfigError::new(
+                    *l,
+                    format!(
+                        "unknown key '{k}' in service '{name}' of job '{job}' (command / env / port / wait)"
+                    ),
+                ));
+            }
+        }
+        let command_node = map_get(fields, "command").ok_or_else(|| {
+            CiConfigError::new(
+                *sline,
+                format!("job '{job}': service '{name}' is missing required key 'command'"),
+            )
+        })?;
+        let command = match command_node {
+            Node::Scalar(s) => s.as_env_string(),
+            Node::BlockScalar(text, _) => text.trim_end_matches('\n').to_string(),
+            _ => {
+                return Err(CiConfigError::new(
+                    command_node.line(),
+                    format!("job '{job}': service '{name}': command must be a string"),
+                ))
+            }
+        };
+        if command.trim().is_empty() {
+            return Err(CiConfigError::new(
+                command_node.line(),
+                format!("job '{job}': service '{name}': command must not be empty"),
+            ));
+        }
+        let env = match map_get(fields, "env") {
+            Some(n) => flat_string_map(n, "service env")?,
+            None => Vec::new(),
+        };
+        let port = match map_get(fields, "port") {
+            Some(n) => match as_scalar(n, "port")? {
+                Scalar::Int(p) if (1..=65535).contains(p) => Some(*p),
+                Scalar::Int(p) => {
+                    return Err(CiConfigError::new(
+                        n.line(),
+                        format!("job '{job}': service '{name}': port must be between 1 and 65535 (got {p})"),
+                    ))
+                }
+                _ => {
+                    return Err(CiConfigError::new(
+                        n.line(),
+                        format!("job '{job}': service '{name}': port must be an integer"),
+                    ))
+                }
+            },
+            None => None,
+        };
+        let wait_secs = match map_get(fields, "wait") {
+            Some(n) => match as_scalar(n, "wait")? {
+                Scalar::Int(w) if (1..=300).contains(w) => *w,
+                Scalar::Int(w) => {
+                    return Err(CiConfigError::new(
+                        n.line(),
+                        format!("job '{job}': service '{name}': wait must be between 1 and 300 seconds (got {w})"),
+                    ))
+                }
+                _ => {
+                    return Err(CiConfigError::new(
+                        n.line(),
+                        format!("job '{job}': service '{name}': wait must be an integer number of seconds"),
+                    ))
+                }
+            },
+            None => 30,
+        };
+        services.push(CiServiceDef {
+            name: name.clone(),
+            command,
+            env,
+            port,
+            wait_secs,
+        });
+    }
+    Ok(services)
+}
+
+/// Parse a memory size in the Torifune CLI's grammar: a byte count
+/// with an optional K/M/G/T suffix (powers of 1024), e.g. `512M`,
+/// `1G`, `536870912`. Returns the size in bytes.
+fn parse_memory_size(text: &str) -> Option<u64> {
+    let text = text.trim();
+    if text.is_empty() {
+        return None;
+    }
+    let (num, mult) = match text.chars().last().unwrap() {
+        'K' | 'k' => (&text[..text.len() - 1], 1u64 << 10),
+        'M' | 'm' => (&text[..text.len() - 1], 1u64 << 20),
+        'G' | 'g' => (&text[..text.len() - 1], 1u64 << 30),
+        'T' | 't' => (&text[..text.len() - 1], 1u64 << 40),
+        _ => (text, 1u64),
+    };
+    let n: u64 = num.parse().ok()?;
+    n.checked_mul(mult)
+}
+
+/// The Torifune image-name rules (the runner resolves the name
+/// with `torifune run <image>`): non-empty, ASCII alphanumerics
+/// plus `.` `_` `-` `:`, never starting with a dot.
+fn valid_image_name(name: &str) -> bool {
+    !name.is_empty()
+        && name.len() <= MAX_IMAGE_NAME_LEN
+        && name
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-' | ':'))
+        && !name.starts_with('.')
+}
+
+/// Parse a job's `isolation` / `image` / `limits` triple
+/// (DESIGN.md 5.45). All three keys belong together: `image` and
+/// `limits` without `isolation: torifune` are errors rather than
+/// silently ignored settings — a limit that does not apply must
+/// never look like it does.
+fn parse_isolation(
+    fields: &[(String, Node, usize)],
+    job: &str,
+) -> Result<Option<CiIsolationDef>, CiConfigError> {
+    let isolation_node = map_get(fields, "isolation");
+    let image_node = map_get(fields, "image");
+    let limits_node = map_get(fields, "limits");
+    let Some(iso) = isolation_node else {
+        if let Some(n) = image_node {
+            return Err(CiConfigError::new(
+                n.line(),
+                format!("job '{job}': image requires 'isolation: torifune'"),
+            ));
+        }
+        if let Some(n) = limits_node {
+            return Err(CiConfigError::new(
+                n.line(),
+                format!("job '{job}': limits require 'isolation: torifune'"),
+            ));
+        }
+        return Ok(None);
+    };
+    match as_scalar(iso, "isolation")? {
+        Scalar::Str(s) if s == "torifune" => {}
+        Scalar::Str(s) => {
+            return Err(CiConfigError::new(
+                iso.line(),
+                format!("job '{job}': unknown isolation '{s}' (only 'torifune' is available)"),
+            ))
+        }
+        _ => {
+            return Err(CiConfigError::new(
+                iso.line(),
+                format!("job '{job}': isolation must be a string ('torifune')"),
+            ))
+        }
+    }
+    let image_node = image_node.ok_or_else(|| {
+        CiConfigError::new(
+            iso.line(),
+            format!("job '{job}': isolation 'torifune' requires an 'image' (a rootfs prepared on the runner host)"),
+        )
+    })?;
+    let image = match as_scalar(image_node, "image")? {
+        Scalar::Str(s) if valid_image_name(s) => s.clone(),
+        Scalar::Str(s) => {
+            return Err(CiConfigError::new(
+                image_node.line(),
+                format!("job '{job}': invalid image name '{s}' (letters, digits and . _ - : only, at most {MAX_IMAGE_NAME_LEN} characters, no leading dot)"),
+            ))
+        }
+        _ => {
+            return Err(CiConfigError::new(
+                image_node.line(),
+                format!("job '{job}': image must be a string"),
+            ))
+        }
+    };
+    let (memory_bytes, cpu, pids) = match limits_node {
+        Some(n) => parse_limits(n, job)?,
+        None => (None, None, None),
+    };
+    Ok(Some(CiIsolationDef {
+        image,
+        memory_bytes,
+        cpu,
+        pids,
+    }))
+}
+
+/// Parse a job's `limits:` map (only meaningful next to
+/// `isolation: torifune`): `memory` (bytes or a size string like
+/// `512M`), `cpu` (cores, a positive number) and `pids` (a
+/// positive integer). Unknown keys are errors, like everywhere
+/// else in this format.
+fn parse_limits(
+    node: &Node,
+    job: &str,
+) -> Result<(Option<u64>, Option<f64>, Option<i64>), CiConfigError> {
+    let Node::Map(entries, _) = node else {
+        return Err(CiConfigError::new(
+            node.line(),
+            format!("job '{job}': limits must be a map with 'memory', 'cpu' and/or 'pids'"),
+        ));
+    };
+    if entries.is_empty() {
+        return Err(CiConfigError::new(
+            node.line(),
+            format!("job '{job}': limits must not be empty"),
+        ));
+    }
+    for (k, _, l) in entries {
+        if !["memory", "cpu", "pids"].contains(&k.as_str()) {
+            return Err(CiConfigError::new(
+                *l,
+                format!("unknown key '{k}' in limits of job '{job}' (memory / cpu / pids)"),
+            ));
+        }
+    }
+    let memory_bytes = match map_get(entries, "memory") {
+        Some(n) => match as_scalar(n, "limits.memory")? {
+            Scalar::Int(v) if *v > 0 => Some(*v as u64),
+            Scalar::Int(v) => {
+                return Err(CiConfigError::new(
+                    n.line(),
+                    format!("job '{job}': limits.memory must be positive (got {v})"),
+                ))
+            }
+            Scalar::Str(s) => match parse_memory_size(s) {
+                Some(v) if v > 0 => Some(v),
+                _ => {
+                    return Err(CiConfigError::new(
+                        n.line(),
+                        format!("job '{job}': limits.memory is not a valid size: '{s}' (bytes, or a K/M/G/T suffix like 512M)"),
+                    ))
+                }
+            },
+            _ => {
+                return Err(CiConfigError::new(
+                    n.line(),
+                    format!("job '{job}': limits.memory must be a size (bytes or e.g. 512M)"),
+                ))
+            }
+        },
+        None => None,
+    };
+    let cpu = match map_get(entries, "cpu") {
+        Some(n) => {
+            let v = match as_scalar(n, "limits.cpu")? {
+                Scalar::Int(v) => *v as f64,
+                Scalar::Str(s) => match s.trim().parse::<f64>() {
+                    Ok(v) => v,
+                    Err(_) => {
+                        return Err(CiConfigError::new(
+                            n.line(),
+                            format!("job '{job}': limits.cpu is not a number: '{s}'"),
+                        ))
+                    }
+                },
+                _ => {
+                    return Err(CiConfigError::new(
+                        n.line(),
+                        format!("job '{job}': limits.cpu must be a number"),
+                    ))
+                }
+            };
+            if !v.is_finite() || v <= 0.0 || v > MAX_LIMIT_CPU {
+                return Err(CiConfigError::new(
+                    n.line(),
+                    format!("job '{job}': limits.cpu must be between 0 and {MAX_LIMIT_CPU} cores (got {v})"),
+                ));
+            }
+            Some(v)
+        }
+        None => None,
+    };
+    let pids = match map_get(entries, "pids") {
+        Some(n) => match as_scalar(n, "limits.pids")? {
+            Scalar::Int(v) if (1..=MAX_LIMIT_PIDS).contains(v) => Some(*v),
+            Scalar::Int(v) => {
+                return Err(CiConfigError::new(
+                    n.line(),
+                    format!("job '{job}': limits.pids must be between 1 and {MAX_LIMIT_PIDS} (got {v})"),
+                ))
+            }
+            _ => {
+                return Err(CiConfigError::new(
+                    n.line(),
+                    format!("job '{job}': limits.pids must be an integer"),
+                ))
+            }
+        },
+        None => None,
+    };
+    Ok((memory_bytes, cpu, pids))
 }
 
 // ---------------------------------------------------------------- tests
@@ -1321,5 +2367,281 @@ jobs:
         let err = parse_config("version: 1\ntimeout: 121\njobs:\n  a:\n    script:\n      - x\n")
             .unwrap_err();
         assert!(err.message.contains("120"), "{}", err.message);
+    }
+
+    #[test]
+    fn depends_on_parses_and_validates() {
+        let cfg = parse_config(
+            "version: 1\nstages: [build, test]\njobs:\n  a:\n    stage: build\n    script:\n      - x\n  b:\n    stage: test\n    script:\n      - y\n    depends_on: [a]\n",
+        )
+        .expect("depends_on parses");
+        assert_eq!(cfg.jobs[1].depends_on, vec!["a".to_string()]);
+        // Unknown target.
+        let err = parse_config(
+            "version: 1\njobs:\n  a:\n    script:\n      - x\n    depends_on: [ghost]\n",
+        )
+        .unwrap_err();
+        assert!(err.message.contains("unknown job"), "{}", err.message);
+        // Self-dependency.
+        let err = parse_config(
+            "version: 1\njobs:\n  a:\n    script:\n      - x\n    depends_on: [a]\n",
+        )
+        .unwrap_err();
+        assert!(err.message.contains("itself"), "{}", err.message);
+        // A later-stage target is rejected.
+        let err = parse_config(
+            "version: 1\nstages: [build, test]\njobs:\n  a:\n    stage: build\n    script:\n      - x\n    depends_on: [b]\n  b:\n    stage: test\n    script:\n      - y\n",
+        )
+        .unwrap_err();
+        assert!(err.message.contains("later stage"), "{}", err.message);
+        // Same-stage cycle.
+        let err = parse_config(
+            "version: 1\njobs:\n  a:\n    script:\n      - x\n    depends_on: [b]\n  b:\n    script:\n      - y\n    depends_on: [a]\n",
+        )
+        .unwrap_err();
+        assert!(err.message.contains("cycle"), "{}", err.message);
+    }
+
+    #[test]
+    fn when_conditions_parse_and_select() {
+        let cfg = parse_config(
+            "version: 1\njobs:\n  docs:\n    script:\n      - x\n    when:\n      paths: [\"docs/**\", \"*.md\"]\n  rel:\n    script:\n      - y\n    when:\n      events: [push]\n      branches: [\"release/*\"]\n  cleanup:\n    script:\n      - z\n    when:\n      status: failure\n",
+        )
+        .expect("when parses");
+        assert_eq!(cfg.jobs[2].when.status, WhenStatus::Failure);
+        // Path selection: only the docs job matches a docs change.
+        let sel = cfg.select_jobs("push", "main", &["docs/guide.md".to_string()]);
+        let names: Vec<&str> = sel.iter().map(|j| cfg.jobs[j.def_index].name.as_str()).collect();
+        assert!(names.contains(&"docs"), "{names:?}");
+        assert!(!names.contains(&"rel"), "{names:?}");
+        // No path match: the docs job drops out.
+        let sel = cfg.select_jobs("push", "main", &["src/main.rs".to_string()]);
+        assert!(sel.iter().all(|j| cfg.jobs[j.def_index].name != "docs"));
+        // Event + branch selection for the release job.
+        let sel = cfg.select_jobs("push", "release/1.0", &[]);
+        assert!(sel.iter().any(|j| cfg.jobs[j.def_index].name == "rel"));
+        let sel = cfg.select_jobs("pull_request", "release/1.0", &[]);
+        assert!(sel.iter().all(|j| cfg.jobs[j.def_index].name != "rel"));
+        // Unknown when key / status are errors.
+        let err = parse_config(
+            "version: 1\njobs:\n  a:\n    script:\n      - x\n    when:\n      bogus: 1\n",
+        )
+        .unwrap_err();
+        assert!(err.message.contains("bogus"), "{}", err.message);
+        let err = parse_config(
+            "version: 1\njobs:\n  a:\n    script:\n      - x\n    when:\n      status: sometimes\n",
+        )
+        .unwrap_err();
+        assert!(err.message.contains("when.status"), "{}", err.message);
+    }
+
+    #[test]
+    fn path_glob_matching() {
+        assert!(path_matches("src/**", "src/main.rs"));
+        assert!(path_matches("src/**", "src/deep/nested/file.rs"));
+        assert!(!path_matches("src/**", "srcs/main.rs"));
+        assert!(path_matches("*.md", "README.md"));
+        assert!(!path_matches("*.md", "docs/README.md"));
+        assert!(path_matches("docs/*.md", "docs/a.md"));
+        assert!(!path_matches("docs/*.md", "docs/sub/a.md"));
+        assert!(path_matches("docs/", "docs/a.md"));
+        assert!(path_matches("Cargo.toml", "Cargo.toml"));
+        assert!(!path_matches("Cargo.toml", "sub/Cargo.toml"));
+        assert!(path_matches("**/*.rs", "a/b.rs"));
+        assert!(path_matches("**/*.rs", "b.rs"));
+    }
+
+    #[test]
+    fn matrix_expands_with_cap() {
+        let cfg = parse_config(
+            "version: 1\njobs:\n  build:\n    script:\n      - make\n    matrix:\n      os: [linux, windows]\n      ver: [\"1\", \"2\"]\n",
+        )
+        .expect("matrix parses");
+        let sel = cfg.select_jobs("push", "main", &[]);
+        assert_eq!(sel.len(), 4);
+        assert_eq!(sel[0].name, "build (os=linux, ver=1)");
+        assert_eq!(sel[3].name, "build (os=windows, ver=2)");
+        assert_eq!(
+            sel[1].matrix,
+            vec![
+                ("os".to_string(), "linux".to_string()),
+                ("ver".to_string(), "2".to_string())
+            ]
+        );
+        // 5x8 = 40 combinations exceed the per-job cap.
+        let mut text = String::from(
+            "version: 1\njobs:\n  b:\n    script:\n      - x\n    matrix:\n      a: [1, 2, 3, 4, 5]\n      b: [1, 2, 3, 4, 5, 6, 7, 8]\n",
+        );
+        let err = parse_config(&text).unwrap_err();
+        assert!(err.message.contains("32"), "{}", err.message);
+        text.clear();
+        // A non-env-name dimension is rejected.
+        let err = parse_config(
+            "version: 1\njobs:\n  b:\n    script:\n      - x\n    matrix:\n      \"not a name\": [1]\n",
+        )
+        .unwrap_err();
+        assert!(err.message.contains("environment variable"), "{}", err.message);
+        // downloads + matrix do not combine.
+        let err = parse_config(
+            "version: 1\njobs:\n  a:\n    script:\n      - x\n  b:\n    script:\n      - y\n    downloads: [a]\n    matrix:\n      k: [1, 2]\n",
+        )
+        .unwrap_err();
+        assert!(err.message.contains("matrix"), "{}", err.message);
+    }
+
+    #[test]
+    fn retry_cache_services_parse() {
+        let cfg = parse_config(
+            "version: 1\njobs:\n  test:\n    script:\n      - make test\n    retry: 2\n    cache:\n      key: \"deps-{branch}\"\n      restore_keys: [deps-]\n      paths: [target, .cargo]\n    services:\n      db:\n        command: \"python3 -m http.server 18741\"\n        port: 18741\n        wait: 10\n        env:\n          MODE: test\n",
+        )
+        .expect("retry/cache/services parse");
+        let job = &cfg.jobs[0];
+        assert_eq!(job.retry, 2);
+        let cache = job.cache.clone().expect("cache present");
+        assert_eq!(cache.key, "deps-{branch}");
+        assert_eq!(cache.restore_keys, vec!["deps-".to_string()]);
+        assert_eq!(cache.paths, vec!["target".to_string(), ".cargo".to_string()]);
+        assert_eq!(job.services.len(), 1);
+        assert_eq!(job.services[0].name, "db");
+        assert_eq!(job.services[0].port, Some(18741));
+        assert_eq!(job.services[0].wait_secs, 10);
+        assert_eq!(job.services[0].env, vec![("MODE".to_string(), "test".to_string())]);
+        // Out-of-range values are errors.
+        let err = parse_config(
+            "version: 1\njobs:\n  a:\n    script:\n      - x\n    retry: 9\n",
+        )
+        .unwrap_err();
+        assert!(err.message.contains("retry"), "{}", err.message);
+        let err = parse_config(
+            "version: 1\njobs:\n  a:\n    script:\n      - x\n    cache:\n      paths: [../outside]\n      key: k\n",
+        )
+        .unwrap_err();
+        assert!(err.message.contains("inside the checkout"), "{}", err.message);
+        let err = parse_config(
+            "version: 1\njobs:\n  a:\n    script:\n      - x\n    services:\n      db:\n        port: 5432\n",
+        )
+        .unwrap_err();
+        assert!(err.message.contains("command"), "{}", err.message);
+    }
+
+    #[test]
+    fn legacy_configs_still_parse_unchanged() {
+        // A config using none of the new keys keeps the defaults:
+        // no deps, success gate, no matrix, no retry/cache/services.
+        let cfg = parse_config(SAMPLE).expect("sample still parses");
+        for job in &cfg.jobs {
+            assert!(job.depends_on.is_empty());
+            assert_eq!(job.when.status, WhenStatus::Success);
+            assert!(job.matrix.is_empty());
+            assert_eq!(job.retry, 0);
+            assert!(job.cache.is_none());
+            assert!(job.services.is_empty());
+            assert!(job.isolation.is_none());
+        }
+        let sel = cfg.select_jobs("push", "main", &[]);
+        assert_eq!(sel.len(), 2);
+        assert_eq!(sel[0].name, "compile");
+    }
+
+    #[test]
+    fn isolation_parse() {
+        let cfg = parse_config(
+            "version: 1\njobs:\n  build:\n    script:\n      - make\n    isolation: torifune\n    image: debian\n    limits:\n      memory: 512M\n      cpu: 0.5\n      pids: 256\n  plain:\n    script:\n      - echo hi\n",
+        )
+        .expect("isolation parse");
+        let iso = cfg.jobs[0].isolation.clone().expect("isolation present");
+        assert_eq!(iso.image, "debian");
+        assert_eq!(iso.memory_bytes, Some(512 * 1024 * 1024));
+        assert_eq!(iso.cpu, Some(0.5));
+        assert_eq!(iso.pids, Some(256));
+        assert!(cfg.jobs[1].isolation.is_none());
+        // Byte counts and integer cpu are accepted too.
+        let cfg = parse_config(
+            "version: 1\njobs:\n  a:\n    script:\n      - x\n    isolation: torifune\n    image: img:1.0\n    limits:\n      memory: 1073741824\n      cpu: 2\n",
+        )
+        .expect("isolation parse (bytes/int)");
+        let iso = cfg.jobs[0].isolation.clone().expect("isolation present");
+        assert_eq!(iso.memory_bytes, Some(1073741824));
+        assert_eq!(iso.cpu, Some(2.0));
+        assert_eq!(iso.pids, None);
+        // No limits at all is fine.
+        let cfg = parse_config(
+            "version: 1\njobs:\n  a:\n    script:\n      - x\n    isolation: torifune\n    image: debian\n",
+        )
+        .expect("isolation parse (no limits)");
+        let iso = cfg.jobs[0].isolation.clone().expect("isolation present");
+        assert_eq!(iso.memory_bytes, None);
+        assert_eq!(iso.cpu, None);
+    }
+
+    #[test]
+    fn isolation_errors() {
+        // image without isolation.
+        let err = parse_config(
+            "version: 1\njobs:\n  a:\n    script:\n      - x\n    image: debian\n",
+        )
+        .unwrap_err();
+        assert!(err.message.contains("isolation"), "{}", err.message);
+        // limits without isolation.
+        let err = parse_config(
+            "version: 1\njobs:\n  a:\n    script:\n      - x\n    limits:\n      memory: 512M\n",
+        )
+        .unwrap_err();
+        assert!(err.message.contains("isolation"), "{}", err.message);
+        // isolation without an image.
+        let err = parse_config(
+            "version: 1\njobs:\n  a:\n    script:\n      - x\n    isolation: torifune\n",
+        )
+        .unwrap_err();
+        assert!(err.message.contains("image"), "{}", err.message);
+        // unknown isolation mode.
+        let err = parse_config(
+            "version: 1\njobs:\n  a:\n    script:\n      - x\n    isolation: docker\n    image: debian\n",
+        )
+        .unwrap_err();
+        assert!(err.message.contains("unknown isolation"), "{}", err.message);
+        // invalid image names (path traversal, leading dot).
+        for bad in ["../evil", ".hidden", "a/b", ""] {
+            let err = parse_config(&format!(
+                "version: 1\njobs:\n  a:\n    script:\n      - x\n    isolation: torifune\n    image: \"{bad}\"\n"
+            ))
+            .unwrap_err();
+            assert!(err.message.contains("image"), "{bad}: {}", err.message);
+        }
+        // invalid limits values and keys.
+        let err = parse_config(
+            "version: 1\njobs:\n  a:\n    script:\n      - x\n    isolation: torifune\n    image: debian\n    limits:\n      memory: lots\n",
+        )
+        .unwrap_err();
+        assert!(err.message.contains("memory"), "{}", err.message);
+        let err = parse_config(
+            "version: 1\njobs:\n  a:\n    script:\n      - x\n    isolation: torifune\n    image: debian\n    limits:\n      cpu: 0\n",
+        )
+        .unwrap_err();
+        assert!(err.message.contains("cpu"), "{}", err.message);
+        let err = parse_config(
+            "version: 1\njobs:\n  a:\n    script:\n      - x\n    isolation: torifune\n    image: debian\n    limits:\n      pids: 0\n",
+        )
+        .unwrap_err();
+        assert!(err.message.contains("pids"), "{}", err.message);
+        let err = parse_config(
+            "version: 1\njobs:\n  a:\n    script:\n      - x\n    isolation: torifune\n    image: debian\n    limits:\n      disk: 1G\n",
+        )
+        .unwrap_err();
+        assert!(err.message.contains("unknown key"), "{}", err.message);
+    }
+
+    #[test]
+    fn memory_size_grammar() {
+        assert_eq!(parse_memory_size("1024"), Some(1024));
+        assert_eq!(parse_memory_size("512K"), Some(512 * 1024));
+        assert_eq!(parse_memory_size("512M"), Some(512 * 1024 * 1024));
+        assert_eq!(parse_memory_size("2G"), Some(2 * 1024 * 1024 * 1024));
+        assert_eq!(parse_memory_size("1t"), Some(1024u64 * 1024 * 1024 * 1024));
+        assert_eq!(parse_memory_size(" 256M "), Some(256 * 1024 * 1024));
+        assert_eq!(parse_memory_size(""), None);
+        assert_eq!(parse_memory_size("abc"), None);
+        assert_eq!(parse_memory_size("-5"), None);
+        assert_eq!(parse_memory_size("1.5G"), None);
     }
 }

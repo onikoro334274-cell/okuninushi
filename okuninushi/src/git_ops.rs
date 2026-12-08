@@ -676,6 +676,48 @@ pub fn diff_range_ctx(
     Ok(text)
 }
 
+/// The paths a single commit changed, relative to its first
+/// parent (a root commit reports its whole tree). Used by the CI
+/// `when.paths` filter (DESIGN.md 5.44). Merge commits diff
+/// against their first parent, like the PR view. Capped at 1000
+/// entries; an unreadable commit yields an empty list (path
+/// filters then simply do not match).
+pub fn changed_paths(repo: &Path, sha: &str) -> Vec<String> {
+    let p = repo.to_string_lossy().to_string();
+    let out = run_git_ok(&[
+        "-C",
+        &p,
+        "-c",
+        "core.quotepath=false",
+        "diff",
+        "--name-only",
+        &format!("{sha}^!"),
+    ])
+    .or_else(|_| {
+        run_git_ok(&[
+            "-C",
+            &p,
+            "-c",
+            "core.quotepath=false",
+            "diff-tree",
+            "--root",
+            "--no-commit-id",
+            "--name-only",
+            "-r",
+            sha,
+        ])
+    });
+    match out {
+        Ok(bytes) => String::from_utf8_lossy(&bytes)
+            .lines()
+            .map(|l| l.trim().to_string())
+            .filter(|l| !l.is_empty())
+            .take(1000)
+            .collect(),
+        Err(_) => Vec::new(),
+    }
+}
+
 #[derive(Debug, Clone)]
 pub struct GrepHit {
     pub path: String,
@@ -891,6 +933,63 @@ pub fn delete_ref(repo: &Path, refname: &str) -> Result<(), String> {
     Ok(())
 }
 
+/// Whether `name` is a valid tag name (delegated to
+/// `git check-ref-format`, the same rules receive-pack enforces).
+pub fn valid_tag_name(name: &str) -> bool {
+    if name.is_empty() || name.starts_with('-') {
+        return false;
+    }
+    let full = format!("refs/tags/{name}");
+    run_git(&["check-ref-format", &full])
+        .map(|o| o.status.success())
+        .unwrap_or(false)
+}
+
+/// The commit a tag points at (through annotated tag objects).
+pub fn tag_commit(repo: &Path, name: &str) -> Option<String> {
+    resolve_commit(repo, &format!("refs/tags/{name}"))
+}
+
+/// Create a lightweight tag at the commit `target` resolves to.
+/// Fails when the tag already exists (compare-and-swap against
+/// the zero SHA) or the target does not resolve. The name is
+/// validated with check-ref-format first and the ref is always
+/// spelled `refs/tags/<name>`, so it can never be parsed as a
+/// git option.
+pub fn create_tag(repo: &Path, name: &str, target: &str) -> Result<String, String> {
+    if !valid_tag_name(name) {
+        return Err(format!("invalid tag name: {name}"));
+    }
+    let sha = resolve_commit(repo, target)
+        .ok_or_else(|| format!("target does not resolve: {target}"))?;
+    let refname = format!("refs/tags/{name}");
+    update_ref(repo, &refname, &sha, ZERO_SHA_FOR_CAS)?;
+    Ok(sha)
+}
+
+const ZERO_SHA_FOR_CAS: &str = "0000000000000000000000000000000000000000";
+
+/// Make a string safe for use inside a download file name:
+/// anything outside [A-Za-z0-9._-] becomes '-'. Used for the
+/// `<repo>-<ref>` part of archive downloads, where a ref like
+/// `feature/x` must not leak a path separator into the name.
+pub fn sanitize_filename_part(s: &str) -> String {
+    let mut out: String = s
+        .chars()
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || c == '.' || c == '-' || c == '_' {
+                c
+            } else {
+                '-'
+            }
+        })
+        .collect();
+    if out.is_empty() || out.chars().all(|c| c == '.') {
+        out = "ref".to_string();
+    }
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -939,6 +1038,34 @@ mod tests {
         git(&dir, &["branch", "日本語ブランチ"]);
         git(&dir, &["tag", "v1.0"]);
         dir
+    }
+
+    #[test]
+    fn create_tag_points_at_target_and_refuses_duplicates() {
+        // (The fixture already carries a tag named v1.0.)
+        let repo = japanese_repo("tag");
+        let sha = create_tag(&repo, "v9.9", "main").unwrap();
+        assert_eq!(tag_commit(&repo, "v9.9"), Some(sha.clone()));
+        assert!(list_tags(&repo).contains(&"v9.9".to_string()));
+        // A second creation of the same tag must fail (CAS), and
+        // an invalid name must never reach git.
+        assert!(create_tag(&repo, "v9.9", "main").is_err());
+        assert!(create_tag(&repo, "v1.0", "main").is_err());
+        assert!(create_tag(&repo, "-bad..name", "main").is_err());
+        assert!(create_tag(&repo, "v2.0", "no-such-ref").is_err());
+        assert!(valid_tag_name("release/1.0"));
+        assert!(!valid_tag_name(""));
+        assert!(!valid_tag_name("-x"));
+        let _ = fs::remove_dir_all(&repo);
+    }
+
+    #[test]
+    fn sanitize_filename_part_flattens_separators() {
+        assert_eq!(sanitize_filename_part("v1.0.0"), "v1.0.0");
+        assert_eq!(sanitize_filename_part("feature/x"), "feature-x");
+        assert_eq!(sanitize_filename_part("release/1.0 beta"), "release-1.0-beta");
+        assert_eq!(sanitize_filename_part("..."), "ref");
+        assert_eq!(sanitize_filename_part(""), "ref");
     }
 
     #[test]

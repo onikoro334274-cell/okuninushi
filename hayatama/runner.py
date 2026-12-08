@@ -33,6 +33,16 @@ On Windows the runner also kills job process trees with
 taskkill /T /F, starts children without a console window, and
 passes the SystemRoot/windir/ComSpec variables CI tools need.
 
+Jobs that declare `isolation: torifune` (DESIGN.md 5.45) run their
+script steps inside a Torifune container instead: the runner
+drives the `torifune` command (the `torifune_bin` config key, or
+`torifune` on PATH) with the job workspace bind-mounted at
+/workspace and the job's timeout and `limits:` applied. Torifune
+is Linux-only and rootful, and the named image must have been
+imported on the runner host beforehand; when any of that is
+missing the job fails with the reason in its log — it never
+silently falls back to running unisolated.
+
 Security notes: the runner executes arbitrary shell commands from
 anyone who can push to a repository with a CI config. Run it as a
 dedicated OS user, on a machine (or VM/container) you are willing
@@ -55,6 +65,11 @@ import urllib.request
 
 MAX_LOG_BYTES = 5 * 1024 * 1024
 MAX_ARTIFACT_BYTES = 100 * 1024 * 1024
+# Dependency cache housekeeping (DESIGN.md 5.44): per project,
+# keep at most this many entries and this many bytes in total;
+# the oldest entries go first when either cap is exceeded.
+CACHE_MAX_ENTRIES = 20
+CACHE_MAX_BYTES = 512 * 1024 * 1024
 FLUSH_INTERVAL_SECS = 5.0
 FLUSH_BYTES = 32 * 1024
 HEARTBEAT_INTERVAL_SECS = 60.0
@@ -143,6 +158,23 @@ class Config:
         self.work_dir = data.get("work_dir") or os.path.join(
             os.path.expanduser("~"), "hayatama-work"
         )
+        # `cache_dir`: where dependency-cache archives live
+        # (DESIGN.md 5.44). Runner-local on purpose — the server
+        # never stores cache contents; the default is a sibling of
+        # the work dir.
+        self.cache_dir = data.get("cache_dir") or os.path.join(
+            os.path.dirname(os.path.abspath(self.work_dir)), "hayatama-cache"
+        )
+        # `torifune_bin`: path of the Torifune container runtime,
+        # used only by jobs that declare `isolation: torifune`
+        # (DESIGN.md 5.45). None = resolve `torifune` from PATH
+        # when such a job arrives.
+        torifune_bin = data.get("torifune_bin")
+        if torifune_bin is not None and not isinstance(torifune_bin, str):
+            raise SystemExit(
+                "invalid 'torifune_bin' in runner config (a path string)"
+            )
+        self.torifune_bin = torifune_bin or None
         self.poll_interval = float(data.get("poll_interval_secs", 5))
         self.concurrency = max(1, min(4, int(data.get("concurrency", 1))))
         self.local_repos_dir = data.get("local_repos_dir") or None
@@ -282,6 +314,13 @@ class JobRun:
         self.lock = threading.Lock()
         self.cancel_requested = threading.Event()
         self.proc: subprocess.Popen | None = None
+        # Step isolation (DESIGN.md 5.45): the spec's `isolation`
+        # object ({mode, image, memory_bytes, cpu, pids}) or None
+        # for the historical direct execution. `torifune_bin_path`
+        # is resolved by the preflight in check_isolation().
+        self.isolation = spec.get("isolation") or None
+        self.torifune_bin_path: str | None = None
+        self._step_seq = 0
 
     # -- log shipping ------------------------------------------------
 
@@ -359,9 +398,19 @@ class JobRun:
         except (ProcessLookupError, PermissionError):
             pass
 
-    def run_command(self, cmd_env: dict, argv: list[str], cwd: str) -> int:
+    def run_command(
+        self,
+        cmd_env: dict,
+        argv: list[str],
+        cwd: str,
+        extra_deadline_secs: float = 0.0,
+    ) -> int:
         """Run one command, streaming output; returns its exit code,
-        or -1 when killed by timeout/cancel."""
+        or -1 when killed by timeout/cancel. `extra_deadline_secs`
+        widens this command's watcher deadline beyond the job
+        timeout — isolated steps use it so Torifune's own timeout
+        (which kills the whole cgroup, cleanly) fires before the
+        runner's blunter process-group kill."""
         popen_extra: dict = {}
         if IS_WINDOWS:
             # Own process group (so the tree can be addressed) and
@@ -384,7 +433,7 @@ class JobRun:
         self.proc = proc
         flusher = threading.Thread(target=self.flush_loop, daemon=True)
         flusher.start()
-        deadline = time.monotonic() + float(self.spec["timeout_secs"])
+        deadline = time.monotonic() + float(self.spec["timeout_secs"]) + extra_deadline_secs
         state = {"timed_out": False}
 
         def watch() -> None:
@@ -458,6 +507,161 @@ class JobRun:
             git_env, ["git", "checkout", "--quiet", spec["sha"]], self.workdir
         )
 
+    # -- torifune isolation (DESIGN.md 5.45) -------------------------
+    #
+    # A job that declares `isolation: torifune` runs its script
+    # and after_script steps inside a Torifune container (the
+    # `torifune` CLI is the thin front-end of libtorifune::run):
+    # the job workspace is bind-mounted at /workspace, the job
+    # environment is passed in, and the job timeout and `limits:`
+    # become the container's timeout and cgroup limits. Checkout,
+    # downloads, cache handling, services and artifact upload stay
+    # on the host (services stay reachable from the container
+    # because Torifune's default network mode shares the host
+    # network). Isolation is never best-effort: when the platform,
+    # the binary, root or the image is missing, check_isolation
+    # fails the job with the reason in the log instead of letting
+    # the steps run unisolated.
+
+    def check_isolation(self) -> bool:
+        """Preflight for an isolated job, run once after checkout
+        (and cache restore) and before services and the script.
+        Returns False — with the reason already fed to the job
+        log — when this runner cannot honour the isolation."""
+        iso = self.isolation or {}
+        image = str(iso.get("image") or "")
+        self.feed(f"== isolation: torifune (image {image}) ==\n")
+        if IS_WINDOWS:
+            self.feed(
+                "== isolation failed: torifune isolation is not available "
+                "on Windows runners; failing the job instead of running "
+                "it unisolated ==\n"
+            )
+            self.flush()
+            return False
+        binpath = self.cfg.torifune_bin or shutil.which("torifune")
+        if (
+            not binpath
+            or not os.path.isfile(binpath)
+            or not os.access(binpath, os.X_OK)
+        ):
+            self.feed(
+                "== isolation failed: torifune binary not found (set "
+                "\"torifune_bin\" in the runner config or put torifune "
+                "on PATH); failing the job instead of running it "
+                "unisolated ==\n"
+            )
+            self.flush()
+            return False
+        self.torifune_bin_path = binpath
+        if os.geteuid() != 0:
+            self.feed(
+                f"== isolation failed: torifune runs containers as root, "
+                f"but this runner runs as uid {os.geteuid()}; failing "
+                f"the job instead of running it unisolated ==\n"
+            )
+            self.flush()
+            return False
+        try:
+            out = subprocess.run(
+                [binpath, "images"],
+                capture_output=True,
+                text=True,
+                timeout=30,
+            )
+            images = [
+                line.strip() for line in out.stdout.splitlines() if line.strip()
+            ]
+        except Exception as e:
+            self.feed(f"== isolation failed: cannot list torifune images: {e} ==\n")
+            self.flush()
+            return False
+        if image not in images:
+            self.feed(
+                f"== isolation failed: image '{image}' is not imported on "
+                f"this runner host (prepare it with: torifune import "
+                f"<rootfs.tar.gz> {image}); failing the job instead of "
+                f"running it unisolated ==\n"
+            )
+            self.flush()
+            return False
+        return True
+
+    def run_shell_isolated(self, cmd_env: dict, line: str) -> int:
+        """Run one script entry inside the job's Torifune
+        container. The prelude weaving and the `$ line` log echo
+        match run_shell; the command itself runs as
+        `/bin/sh -c <entry>` in the image, with the workspace
+        bind-mounted at /workspace as the working directory. The
+        job environment is passed through --env, except PATH
+        (Torifune supplies the image-appropriate default) and
+        HOME (the workspace, inside the container)."""
+        command = line
+        if self.cfg.prelude:
+            command = self.cfg.prelude.rstrip("\n") + "\n" + line
+        self.feed(f"$ {line}\n")
+        self.flush()
+        iso = self.isolation or {}
+        self._step_seq += 1
+        name = f"oku-ci-{self.job_id}-{os.getpid()}-{self._step_seq}"
+        timeout = int(self.spec["timeout_secs"])
+        argv = [
+            str(self.torifune_bin_path),
+            "run",
+            "--name",
+            name,
+            "--timeout",
+            str(timeout),
+        ]
+        if iso.get("memory_bytes"):
+            argv += ["--memory", str(int(iso["memory_bytes"]))]
+        if iso.get("cpu") is not None:
+            argv += ["--cpu", repr(float(iso["cpu"]))]
+        if iso.get("pids"):
+            argv += ["--pids", str(int(iso["pids"]))]
+        argv += [
+            "--mount",
+            f"{os.path.abspath(self.workdir)}:/workspace",
+            "--workdir",
+            "/workspace",
+        ]
+        cenv = {k: v for k, v in cmd_env.items() if k != "PATH"}
+        cenv["HOME"] = "/workspace"
+        for key in sorted(cenv):
+            argv += ["--env", f"{key}={cenv[key]}"]
+        argv += [str(iso.get("image") or ""), "/bin/sh", "-c", command]
+        # The torifune process itself keeps the job env, plus the
+        # operator's TORIFUNE_HOME when the runner process has one.
+        run_env = dict(cmd_env)
+        if "TORIFUNE_HOME" in os.environ:
+            run_env["TORIFUNE_HOME"] = os.environ["TORIFUNE_HOME"]
+        try:
+            # The runner-side watcher gets a grace period beyond
+            # the job timeout so torifune's own timeout — which
+            # kills the whole cgroup and reports 124 — wins the
+            # race against the process-group kill.
+            rc = self.run_command(
+                run_env, argv, self.workdir, extra_deadline_secs=15.0
+            )
+        finally:
+            # Drop the finished container's state record; a busy
+            # runner would otherwise accumulate one per step.
+            try:
+                subprocess.run(
+                    [str(self.torifune_bin_path), "rm", "-f", name],
+                    stdout=subprocess.DEVNULL,
+                    stderr=subprocess.DEVNULL,
+                    timeout=15,
+                )
+            except Exception:
+                pass
+        if rc == 124:
+            self.feed(
+                f"== step timed out after {timeout}s (killed by torifune) ==\n"
+            )
+            self.flush()
+        return rc
+
     def run_shell(self, cmd_env: dict, line: str) -> int:
         """Run one script entry through the configured shell. An
         entry may itself contain newlines (a block-scalar script):
@@ -472,6 +676,8 @@ class JobRun:
         holds for block scalars and per-line entries alike; the
         log shows the entry as written in the pipeline file, not
         the woven command."""
+        if self.isolation:
+            return self.run_shell_isolated(cmd_env, line)
         command = line
         if self.cfg.prelude:
             command = self.cfg.prelude.rstrip("\n") + "\n" + line
@@ -613,6 +819,251 @@ class JobRun:
         env.update({k: str(v) for k, v in (spec.get("env") or {}).items()})
         return env
 
+    # -- dependency cache (DESIGN.md 5.44) --------------------------
+    #
+    # Runner-local tar archives under
+    # <cache_dir>/<project>-<repo>/<key>.tar.gz. The key template
+    # may embed {branch} (the job's ref) and {sha}; the rendered
+    # key and the restore-key prefixes are sanitized the same way,
+    # so prefix fallback compares like with like. Restore tries
+    # the exact key first, then each restore_keys prefix in order
+    # (newest entry wins), in the GitHub Actions style.
+
+    @staticmethod
+    def _cache_sanitize(text: str) -> str:
+        out = []
+        for ch in text:
+            if (ch.isalnum() and ch.isascii()) or ch in "._-":
+                out.append(ch)
+            else:
+                out.append("-")
+        cleaned = "".join(out).strip("-.")
+        return cleaned or "cache"
+
+    def _cache_dir(self) -> str:
+        spec = self.spec
+        name = self._cache_sanitize(f"{spec['project_key']}-{spec['repo']}")
+        return os.path.join(self.cfg.cache_dir, name)
+
+    def _cache_key(self, template: str) -> str:
+        spec = self.spec
+        rendered = str(template).replace("{branch}", str(spec.get("ref") or ""))
+        rendered = rendered.replace("{sha}", str(spec.get("sha") or ""))
+        return self._cache_sanitize(rendered)
+
+    def restore_cache(self, cache: dict) -> None:
+        import tarfile
+
+        key = self._cache_key(str(cache.get("key") or ""))
+        cdir = self._cache_dir()
+        chosen = None
+        exact = os.path.join(cdir, key + ".tar.gz")
+        if os.path.isfile(exact):
+            chosen = exact
+        else:
+            try:
+                entries = os.listdir(cdir)
+            except OSError:
+                entries = []
+            files = [
+                os.path.join(cdir, e) for e in entries if e.endswith(".tar.gz")
+            ]
+            for prefix_template in cache.get("restore_keys") or []:
+                prefix = self._cache_key(str(prefix_template))
+                matches = [
+                    f
+                    for f in files
+                    if os.path.basename(f)[: -len(".tar.gz")].startswith(prefix)
+                ]
+                if matches:
+                    chosen = max(matches, key=lambda f: os.path.getmtime(f))
+                    break
+        if chosen is None:
+            self.feed(f"== cache miss: {key} ==\n")
+            self.flush()
+            return
+        try:
+            with tarfile.open(chosen, "r:gz") as tar:
+                try:
+                    tar.extractall(self.workdir, filter="data")
+                except TypeError:
+                    tar.extractall(self.workdir)
+            self.feed(f"== cache restored: {os.path.basename(chosen)} ==\n")
+        except Exception as e:
+            self.feed(f"== cache restore failed ({e}); continuing without it ==\n")
+        self.flush()
+
+    def save_cache(self, cache: dict) -> None:
+        import tarfile
+
+        key = self._cache_key(str(cache.get("key") or ""))
+        cdir = self._cache_dir()
+        present: list[str] = []
+        for rel in cache.get("paths") or []:
+            rel = str(rel)
+            if os.path.exists(os.path.join(self.workdir, rel)):
+                present.append(rel)
+            else:
+                self.feed(f"== cache path not found, skipped: {rel} ==\n")
+        if not present:
+            self.flush()
+            return
+        os.makedirs(cdir, exist_ok=True)
+        tmp = os.path.join(cdir, f".tmp-{key}-{os.getpid()}.tar.gz")
+        dest = os.path.join(cdir, key + ".tar.gz")
+        try:
+            with tarfile.open(tmp, "w:gz") as tar:
+                for rel in present:
+                    tar.add(os.path.join(self.workdir, rel), arcname=rel)
+            os.replace(tmp, dest)
+            self.feed(
+                f"== cache saved: {key} ({os.path.getsize(dest)} bytes) ==\n"
+            )
+        except Exception as e:
+            self.feed(f"== cache save failed: {e} ==\n")
+            try:
+                os.unlink(tmp)
+            except OSError:
+                pass
+        self._prune_cache(cdir)
+        self.flush()
+
+    def _prune_cache(self, cdir: str) -> None:
+        try:
+            files = [
+                os.path.join(cdir, e)
+                for e in os.listdir(cdir)
+                if e.endswith(".tar.gz")
+            ]
+        except OSError:
+            return
+        files.sort(key=lambda f: os.path.getmtime(f), reverse=True)
+        total = 0
+        for i, path in enumerate(files):
+            try:
+                total += os.path.getsize(path)
+            except OSError:
+                continue
+            if i >= CACHE_MAX_ENTRIES or total > CACHE_MAX_BYTES:
+                try:
+                    os.unlink(path)
+                except OSError:
+                    pass
+
+    # -- services (DESIGN.md 5.44) ----------------------------------
+    #
+    # Helper processes declared by the job: started after the
+    # checkout (and cache restore) through the same shell as the
+    # script, optionally waited on until a TCP port accepts, and
+    # always stopped when the job ends — success, failure or
+    # cancel alike (execute() stops them from a finally block).
+    # Their output joins the job log with a [service <name>]
+    # prefix.
+
+    def start_services(self, services: list, env: dict, procs: list) -> bool:
+        import socket
+
+        for svc in services:
+            name = str(svc.get("name") or "service")
+            command = str(svc.get("command") or "")
+            svc_env = dict(env)
+            for k, v in (svc.get("env") or {}).items():
+                svc_env[str(k)] = str(v)
+            self.feed(f"== service {name}: starting ==\n")
+            self.flush()
+            popen_extra: dict = {}
+            if IS_WINDOWS:
+                popen_extra["creationflags"] = (
+                    subprocess.CREATE_NEW_PROCESS_GROUP
+                    | subprocess.CREATE_NO_WINDOW
+                )
+            else:
+                popen_extra["start_new_session"] = True
+            try:
+                proc = subprocess.Popen(
+                    self.cfg.shell + [command],
+                    cwd=self.workdir,
+                    env=svc_env,
+                    stdout=subprocess.PIPE,
+                    stderr=subprocess.STDOUT,
+                    text=True,
+                    errors="replace",
+                    **popen_extra,
+                )
+            except Exception as e:
+                self.feed(f"== service {name}: failed to start: {e} ==\n")
+                self.flush()
+                return False
+            procs.append((name, proc))
+            threading.Thread(
+                target=self._service_reader, args=(name, proc), daemon=True
+            ).start()
+            port = svc.get("port")
+            if port:
+                wait = float(svc.get("wait_secs") or 30)
+                deadline = time.monotonic() + wait
+                ready = False
+                while time.monotonic() < deadline:
+                    if proc.poll() is not None:
+                        break
+                    try:
+                        with socket.create_connection(
+                            ("127.0.0.1", int(port)), timeout=1.0
+                        ):
+                            ready = True
+                            break
+                    except OSError:
+                        time.sleep(0.25)
+                if not ready:
+                    self.feed(
+                        f"== service {name}: port {port} not ready "
+                        f"within {int(wait)}s ==\n"
+                    )
+                    self.flush()
+                    return False
+                self.feed(f"== service {name}: ready on port {port} ==\n")
+                self.flush()
+        return True
+
+    def _service_reader(self, name: str, proc) -> None:
+        try:
+            for line in proc.stdout:
+                self.feed(f"[service {name}] {line}")
+        except Exception:
+            pass
+
+    def stop_services(self, procs: list) -> None:
+        for name, proc in procs:
+            if proc.poll() is not None:
+                continue
+            self.feed(f"== service {name}: stopping ==\n")
+            try:
+                if IS_WINDOWS:
+                    subprocess.run(
+                        ["taskkill", "/PID", str(proc.pid), "/T", "/F"],
+                        stdout=subprocess.DEVNULL,
+                        stderr=subprocess.DEVNULL,
+                    )
+                else:
+                    os.killpg(proc.pid, signal.SIGTERM)
+            except Exception:
+                try:
+                    proc.terminate()
+                except Exception:
+                    pass
+            try:
+                proc.wait(timeout=5)
+            except Exception:
+                try:
+                    if IS_WINDOWS:
+                        proc.kill()
+                    else:
+                        os.killpg(proc.pid, signal.SIGKILL)
+                except Exception:
+                    pass
+        if procs:
+            self.flush()
+
     def execute(self) -> tuple[str, int]:
         spec = self.spec
         env = self.job_env()
@@ -620,6 +1071,10 @@ class JobRun:
             f"== Okuninushi CI: pipeline #{spec['pipeline_number']} "
             f"job {spec['job_name']} on runner {self.cfg.name} ==\n"
         )
+        matrix = spec.get("matrix") or {}
+        if matrix:
+            pairs = ", ".join(f"{k}={v}" for k, v in matrix.items())
+            self.feed(f"== matrix: {pairs} ==\n")
         rc = self.checkout(env)
         if rc != 0:
             self.flush()
@@ -637,30 +1092,70 @@ class JobRun:
                 if self.cancel_requested.is_set():
                     return "canceled", -1
                 return "failed", 1
-        status, exit_code = "success", 0
-        for line in spec["script"]:
-            rc = self.run_shell(env, line)
-            if self.cancel_requested.is_set() or STOP.is_set():
-                return "canceled", -1
-            if rc != 0:
-                status, exit_code = "failed", rc
-                break
-        # after_script runs whenever the checkout succeeded, pass or
-        # fail; its own exit codes never change the job result.
-        after = spec.get("after_script") or []
-        if after:
-            self.feed("== after_script ==\n")
-            self.flush()
-            for line in after:
-                self.run_shell(env, line)
-                if self.cancel_requested.is_set() or STOP.is_set():
-                    return "canceled", -1
-        # Artifacts are collected on success and failure alike (build
-        # outputs on success, diagnostics on failure).
-        arts = spec.get("artifacts")
-        if arts:
-            self.upload_artifacts(arts)
-        return status, exit_code
+        cache = spec.get("cache") or None
+        if cache:
+            self.restore_cache(cache)
+        # Isolation preflight (DESIGN.md 5.45): once, after the
+        # workspace exists and before any service or step starts.
+        # A job that asked for isolation and cannot get it fails
+        # here — it never runs unisolated.
+        if self.isolation:
+            if not self.check_isolation():
+                self.flush()
+                return "failed", 1
+        services: list = []
+        try:
+            if spec.get("services"):
+                if not self.start_services(spec["services"], env, services):
+                    self.flush()
+                    if self.cancel_requested.is_set():
+                        return "canceled", -1
+                    return "failed", 1
+            # The script, with `retry:` extra attempts on failure.
+            # Each attempt re-runs the whole script from the first
+            # line, in the same workspace (like a re-run of the job
+            # without a fresh checkout).
+            status, exit_code = "success", 0
+            attempts = 1 + max(0, int(spec.get("retry") or 0))
+            for attempt in range(1, attempts + 1):
+                if attempt > 1:
+                    self.feed(
+                        f"== retry: attempt {attempt} of {attempts} ==\n"
+                    )
+                    self.flush()
+                status, exit_code = "success", 0
+                for line in spec["script"]:
+                    rc = self.run_shell(env, line)
+                    if self.cancel_requested.is_set() or STOP.is_set():
+                        return "canceled", -1
+                    if rc != 0:
+                        status, exit_code = "failed", rc
+                        break
+                if status == "success":
+                    break
+            # after_script runs whenever the checkout succeeded, pass or
+            # fail; its own exit codes never change the job result.
+            after = spec.get("after_script") or []
+            if after:
+                self.feed("== after_script ==\n")
+                self.flush()
+                for line in after:
+                    self.run_shell(env, line)
+                    if self.cancel_requested.is_set() or STOP.is_set():
+                        return "canceled", -1
+            # Artifacts are collected on success and failure alike (build
+            # outputs on success, diagnostics on failure).
+            arts = spec.get("artifacts")
+            if arts:
+                self.upload_artifacts(arts)
+            # The cache is saved on success and failure alike (a
+            # failed run still warms the dependency cache), but
+            # never for a canceled job.
+            if cache:
+                self.save_cache(cache)
+            return status, exit_code
+        finally:
+            self.stop_services(services)
 
     def run(self) -> None:
         spec = self.spec

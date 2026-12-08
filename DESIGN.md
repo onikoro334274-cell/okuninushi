@@ -1,6 +1,6 @@
 # Okuninushi 設計
 
-版：2.42（変更の履歴は CHANGELOG.md を参照）目的：GitHub／GitLab風のGitホスティングに、Redmineのチケット・工数・ナレッジ（Wiki）を統合し、AIがコミットやチケット操作を行える、自分専用の開発基盤を作る。
+版：2.45（変更の履歴は CHANGELOG.md を参照）目的：GitHub／GitLab風のGitホスティングに、Redmineのチケット・工数・ナレッジ（Wiki）を統合し、AIがコミットやチケット操作を行える、自分専用の開発基盤を作る。
 
 ---
 
@@ -553,6 +553,48 @@ CHANGELOG と本書の過去版の節に残っていた内部向けの表記と�
 - **プロジェクト設定 UI の再構成**：`/:key/settings` を GitHub／GitLab 型（左にセクションナビ、右にグループ化されたカード）に組み替えた。区分は 一般／リポジトリ／メンバー／テンプレート／CI/CD／連携 で、カード間の余白（24px）でグルーピングし、色は共通トークンのみ。スクロールスパイ（IntersectionObserver、JS 無効時は通常のアンカーリンクとして動作）と狭幅時の縦積みを追加した。フォーム・項目・POST 契約は全て無変更で、旧 URL の互換も不要（ルート不変）。プロジェクト自体の削除のような破壊的操作は製品に存在しないため Danger zone は設けていない（個別の削除ボタンは各セクション内に留まる）
 - **レビュー提出のデッドロック修正**：跨ぎ PR 対応で入れた `pr_source_tip`（内部で DB ロックを取る）を、レビュー提出ハンドラが DB ロック保持中に呼んでいたため、レビュー POST が無応答になっていた（export テストで検出）。チップ解決をロック取得前に移し、他の呼び出し箇所も全て監査した
 
+### 5.43 リリース機能とソースアーカイブのダウンロード（v2.43）
+
+要望を受けて、GitHub の「Download ZIP」と Releases 相当を追加した。DB 変更は追加のみ（新テーブル2件、マイグレーション `0028_releases`）で、既存データの変換は不要。
+
+- **ソースアーカイブ（ZIP ダウンロード）**：`GET /:key/:repo/archive?ref=<ref>&format=zip|tar.gz`（Web）と `GET /api/v1/repos/:id/archive?ref=&format=`（API）。ref はブランチ／タグ／SHA のいずれでもよく、既定はデフォルトブランチ。生成は `git archive` の標準出力をそのままレスポンスへストリーミングする（git_http の service_rpc と同じ方式）ため、大きなリポジトリでもメモリに載せず一時ファイルも作らない。アーカイブ内の接頭辞とファイル名は GitHub と同じ `<repo>-<ref>` 形式で、ref の `/` などの unsafe な文字は `-` に置換する。ref は必ず SHA に解決してから git に渡す（生の ref 名を引数にしない、という git_ops の既存方針どおり）。失敗時は理由をサーバーログに残す。リポジトリの閲覧権限（プロジェクトメンバー）でのみ取得できる
+- **リリースのデータモデル**：`releases`（repo_id、tag_name、name＝タイトル、body＝Markdown 本文、is_draft、is_prerelease、author_id、created_at、updated_at、published_at）と `release_assets`（release_id、name、size、download_count、content_type、created_at）。(repo_id, tag_name) はアプリ側で一意（1タグ1リリース、GitHub と同じ）。アセットの実体は `<データディレクトリ>/release_assets/<release_id>/<asset_id>` に置き、ファイル名は行 ID のみを使うため、表示名が何であってもディレクトリ外に出ない
+- **作成とタグ**：タグが既にあればそのタグに、無ければ `target_commitish`（既定はデフォルトブランチ）の先端に軽量タグを作成してからリリースを作る（GitHub の挙動）。タグ名は `git check-ref-format` で検証し、作成はゼロ SHA との compare-and-swap で行うため、既存タグを上書きしない。Web の作成フォームは既存タグの選択と新規タグ名の入力の両方を受け付け、新規タグの作成先ブランチも選べる
+- **Web UI**：リポジトリナビに「リリース」を追加。一覧 `/:key/:repo/releases`（ドラフト／プレリリースのバッジ、添付数と DL 合計）、作成フォーム `/:key/:repo/releases/new`、詳細 `/:key/:repo/releases/:tag`（本文は既存 Markdown レンダラで描画し GFM 表も出る。アセット一覧＋ソースアーカイブ zip／tar.gz の自動添付表示、書き込み権限者向けの添付アップロード・公開・削除）。タグに `/` を含む場合は詳細 URL が `/:key/:repo/releases/id/:id` になる（ルーターがパス全体を復号してから分割するため、タグ内の `/` は1セグメントに収まらない）
+- **API（今回の主眼）**：`GET|POST /api/v1/repos/:id/releases`、`GET|PATCH|DELETE /api/v1/repos/:id/releases/:release_id`、`GET /api/v1/repos/:id/releases/tags/:tag`、`GET|POST /api/v1/repos/:id/releases/:release_id/assets`、`GET|DELETE /api/v1/repos/:id/releases/:release_id/assets/:asset_id`。作成・変更・削除・アップロードは書き込み権限（admin／developer）が必須。アセットのアップロードは CI 成果物と同じ「1リクエスト1ファイル・本文が生バイト列・ファイル名は `?name=`」の形で、上限は CI と同じ1ファイル 100MB（ルートの body_limit は 128MB に引き上げ）。ダウンロードは Web／API どちらでも download_count を加算する。仕様は docs/api.md に追記した
+- **権限とドラフト**：閲覧はプロジェクトメンバー（存在秘匿の 404 は従来どおり）。ドラフトは書き込み権限のあるメンバーにだけ見える（GitHub の流儀）— 一覧・取得・タグ引き・詳細ページ・アセット取得の全経路で同じ判定（`release_visible`）を通す。公開（ドラフト→公開）で published_at を打刻し、ドラフトの間は API／画面とも公開日時を出さない
+- **削除の波及**：リリース削除はアセット行と実ファイルを消す。リポジトリ削除時はそのリポジトリのリリースとアセット実ファイルも一緒に消える（`delete_repository` に行の掃除を追加し、Web の削除ハンドラが実ファイルを先に消す）
+- **既知の制約**：リポジトリ内の `releases`／`archive` は予約セグメントになった（`pipelines` と同じ制約。git 転送には影響しない）。ハイライト同様、色は共通トークン経由のみで同梱テーマに追随する（バッジは既存の `.badge.draft` と CI 色の `.badge.prerelease` を追加）
+- **テスト**：`tests/releases_check.py`（47件：アーカイブの zip／tar.gz・接頭辞・404、API 作成（既存タグ／新規タグ／重複／不正タグ）、アセットの往復と DL 数、ドラフトの秘匿（閲覧者ロールの API・画面）、PATCH 公開、Web フォーム作成・公開・multipart 添付、スラッシュ入りタグ、削除）と git_ops の単体テスト（タグ作成の CAS・名前整形）を追加
+
+### 5.44 CI 強化：キャッシュ・依存と条件・マトリクス・スケジュール・リトライ・サービス（v2.44）
+
+内蔵 CI（ハヤタマノヲ）を強化した。DB 変更は追加のみ（新テーブル2件、マイグレーション `0029_ci_enhancements`）で、既存パイプラインの読み替えは不要（メタデータ行の無いジョブは従来挙動として扱う）。新しいキーを書かない既存の `.okuninushi-ci.yml` は従来どおり動く。書き方は `docs/ci-guide.md`、設計の位置づけは `docs/ci-design.md` 10節。
+
+- **ジョブ定義メタデータ（側表 `ci_job_defs`）**：パイプライン作成時にジョブ行と対で記録する（job_id、def_name＝定義名、matrix＝組み合わせの JSON、depends_on＝依存先定義名の JSON、when_status）。マトリクスのインスタンスは行名が表示名（`build (OS=linux, V=1)`）になるため、定義の解決・依存判定・スペック生成はすべてこの側表を正とする。クレーム可否とスキップ伝播はメタ対応に書き換えた（`ci_job_claimable`／`recompute_ci_pipeline` の不動点計算）。メタが無いジョブは「定義名＝自ジョブ名・依存なし・status ゲート success」として扱い、旧ゲートと一致する
+- **依存キャッシュ**：保存先は **ランナー側ローカル**（`<cache_dir>/<project>-<repo>/<key>.tar.gz`）に決めた。理由：(1) キャッシュは再生成可能な中間物で、サーバー（小型ホスト）のディスクとバックアップを圧迫しない。(2) ランナーが複数台ある構成では台ごとに温まるが、CI の実利用は事実上1台構成で、サーバー集約の転送コストに見合わない。(3) 既存のアーティファクト（サーバー保存）とは役割が違う。キーは `{branch}`／`{sha}` 置換つきで、復元は完全一致→ `restore_keys` 前方一致（最新）の GitHub Actions 流儀。保存は成功・失敗時（キャンセル時なし）。保持はリポジトリごとに新しい順20件・512MiB まで。ランナー設定に `cache_dir` を追加（省略時は work_dir の隣の `hayatama-cache`）
+- **depends_on と when**：`depends_on` は同一か前のステージの定義への依存（循環・後段依存は設定エラー。マトリクス定義名＝全インスタンス依存）。`when` は events／branches／tags／paths／status の AND 条件。paths は対象コミットの変更ファイル（`git diff --name-only <sha>^!`、ルートコミットは diff-tree フォールバック、上限1000件）に対して `*`（区切り内）／`**`（区切り越え）／末尾 `/`（配下）のパターンで判定し、不一致のジョブは作らない。status は success（既定）／always／failure。failure ゲートの「監視対象」は依存先・前ステージ・同じステージの通常ジョブで、クレーム判定とスキップ伝播（recompute の不動点）で同じ定義を使う（failure 同士が互いを待つデッドロックを避けるため failure ゲート同士は監視し合わない）
+- **マトリクス**：キーは環境変数名として検証（最大4キー×8値・32組み合わせ、パイプライン全体で展開後64ジョブまで）。値は環境変数として渡し、優先順位は組み込み ＜ variables ＜ ジョブ env ＜ マトリクス ＜ プロジェクト変数。`downloads` とは併用不可（双方向とも設定エラー）
+- **スケジュール実行**：新テーブル `ci_schedules`（project_id、repo_id、name、cron、branch、enabled、last_run_at、next_run_at、created_by、…）。cron は標準5フィールド（リスト・範囲・ステップ、曜日0/7＝日曜、日×曜は Vixie 流の OR）をサイトタイムゾーン（固定オフセットモデル、DST なし）で解釈する自前パーサ（`ci_cron.rs`）。発火は既存の相乗り方式（ランナーの heartbeat／next-job ポーリング、約1分間隔のスロットル）で、新規デーモンは増やさない。停止中に過ぎた回は1回に集約。登録 UI はプロジェクト設定の CI 節（登録・有効切替・削除、次回実行の表示）。契機は `schedule`、実行者は登録ユーザー
+- **リトライ**：ジョブの `retry: N`（0〜5）。ランナーが同じ作業ディレクトリで script 全体を再実行し、`after_script` は最後に1回。スペック JSON に `retry` を追加（旧ランナーは無視する）
+- **サービス**：ジョブの `services:`（名前ごとに command／env／port／wait）。ランナーがチェックアウトとキャッシュ復元の後に script と同じシェルで起動し、ポート指定時は TCP 接続可能まで待つ（既定30秒）。出力は `[service <名前>]` 接頭辞でジョブのログへ。終了は成功・失敗・キャンセルの全経路で finally から止める。最大5つ
+- **スペック JSON の拡張**：`retry`／`cache`／`services`／`matrix` を追加。いずれも追加フィールドのみで、旧ランナーは無視し、新ランナーは旧サーバーのスペック（フィールドなし）でも従来どおり動く。パイプライン REST のジョブ表現にも def_name／matrix／depends_on／when_status を追加
+- **見送り**：Docker によるステップ隔離は見送った。現行ランナーは「ランナーホスト上でプロセスを直接実行する」設計（GitLab Runner の shell executor 相当）で、コンテナ隔離は実行モデルの置き換えになり、軽量さ（Python 標準ライブラリのみ・受付ポートなし）という前提と両立しないため
+- **テスト**：`tests/ci_enhance_check.py`（36件：マトリクス展開と env、同一ステージ内の depends_on スキップ伝播、when.paths の一致／不一致、when.status failure／always の両分岐、スケジュール登録・不正 cron の拒否・`* * * * *` の実発火、実ランナーでのキャッシュ miss→save→hit、リトライ、サービスのポート到達）を追加し、`run_all.sh` に登録。cron パーサと設定パーサの単体テストも追加
+
+### 5.45 CI ステップ隔離：Torifune 連携（v2.45）
+
+5.44 で見送った「ステップの隔離実行」を、自作コンテナランタイム **Torifune（アメノトリフネ）** で実装した。DB 変更はなし（隔離の指定はクレーム判定に影響しないため `ci_job_defs` には載せず、スペック JSON の追加フィールドだけで運ぶ）。新しいキーを書かない既存の `.okuninushi-ci.yml` は従来どおり動く。書き方は `docs/ci-guide.md`、設計の位置づけは `docs/ci-design.md` 10・11節。
+
+- **yml の書き方**：ジョブ単位で `isolation: torifune` ＋ `image: <名前>`（必須）＋ `limits: {memory, cpu, pids}`（任意）。`image`／`limits` を単独で書いた場合、未知の isolation 値・未知の limits キー・範囲外の値はすべて行番号つき設定エラー（「効かない設定が効いているように見える」状態を作らない）。`memory` はバイト数か Torifune CLI と同じ `512M` 形式（K/M/G/T は1024進、サーバー側でバイト数に正規化）、`cpu` はコア数、`pids` はプロセス数。イメージ名は Torifune の規則（英数字と `. _ - :`、先頭ドット不可、128字まで）で検証する
+- **実行モデル**：ランナー（Python）は Torifune の CLI を駆動する。CLI は `libtorifune::run` の薄い層であり、実行そのものはライブラリが行う（ランナーに Rust を持ち込まない。Torifune の受け入れ検証 20/20 をそのまま使える）。隔離されるのは `script` と `after_script` で、ワークスペースは `/workspace` へバインドマウント（作業ディレクトリも `/workspace`）。チェックアウト・ダウンロード・キャッシュ復元／保存・成果物アップロードはホスト側のままで、コンテナ内で書いたファイルがそのまま成果物になる。`services` もホストプロセスのまま（ネットワークは Torifune 既定の Host 共有のため、コンテナ内から 127.0.0.1 で届く）
+- **意味づけの統一**：環境変数はジョブの環境をそのまま渡す（PATH はイメージ側の既定、HOME は `/workspace` に読み替え）。ジョブの `timeout` は Torifune の timeout にも渡し、時間切れは cgroup ごと kill される（終了コード 124）。ランナー側の監視は Torifune のタイムアウトより 15 秒長くし、クリーンな cgroup kill を先に効かせる。メモリ制限の OOM は Torifune CLI が `container exceeded its memory limit (OOM killed)` とログに出す（今回 Torifune 側に小さな追加：従来は SIGKILL の 137 番としてしか見えなかった）。終了コードはそのまま伝播する
+- **失敗の扱い**：隔離はベストエフォートにしない。ランナーはチェックアウト後に一度だけプリフライトを行い、Windows／torifune バイナリ無し／非 root／イメージ未登録のいずれかなら理由をジョブログに残してジョブを失敗させる。**隔離なしへのフォールバックは絶対にしない**（Torifune 仕様の「制限が書けない環境では黙って素通りしない」と同じ原則）。制限が cgroup に書けない環境でも、Torifune がエラーにするためジョブは失敗する
+- **スペック JSON の拡張**：`isolation`（`{mode, image, memory_bytes, cpu, pids}` または null）を追加。追加フィールドのみで、旧ランナーは無視する（旧ランナーは隔離指定を無視してホスト実行するため、隔離を前提にする運用ではランナーも更新すること）。新ランナーは旧サーバーのスペック（フィールドなし）でも従来どおり動く
+- **ランナー設定**：`torifune_bin` を追加（省略時は PATH から解決）。`TORIFUNE_HOME` はランナープロセスの環境から隔離ステップへ引き継ぐ。各ステップのコンテナ状態記録は終了後に `torifune rm -f` でベストエフォート掃除し、忙しいランナーでも蓄積しない
+- **残る制約**：Torifune は rootful のため、隔離を受けるランナーは root で動かす必要がある（通常ランナーは専用ユーザーのまま分けられる）。Linux ランナーのみ。イメージはホストに事前 import が必要（レジストリ pull はしない）。ステップ単位の隔離指定・services の隔離・rootless は未対応
+- **テスト**：`tests/ci_isolation_check.py`（19件：設定エラー6種、スペックへの isolation の搭載と無指定時 null、torifune バイナリ無しでのプリフライト失敗（理由がログに出て script が実行されないこと）、無指定ジョブの回帰成功）を追加し、`run_all.sh` に登録。設定パーサの単体テスト（正常系・異常系・サイズ文法）も追加。コンテナ内実行そのもの（PID 1・ワークスペース読み書き・終了コード伝播・タイムアウト kill・OOM の失敗可視化）は root とイメージが要るためテスト環境で実地検証する
+
 ## 6. データモデル（主要テーブルのみ）
 
 | テーブル | 主な列 |
@@ -588,6 +630,8 @@ CHANGELOG と本書の過去版の節に残っていた内部向けの表記と�
 | ci_artifacts | pipeline_id, job_id, path（ジョブ作業場所からの相対パス）, size, expires_at（0＝無期限）, created_at。CI成果物の索引（5.24、マイグレーション `0024_ci_artifacts`）。実体はファイル（`<データディレクトリ>/ci/artifacts/<pipeline_id>/<job_id>/`） |
 | ci_runner_projects | runner_id, project_id。CIランナーの対象プロジェクト許可リスト（5.23、マイグレーション `0023_runner_project_scope`）。行が無いランナーは全プロジェクト対象 |
 | ci_repo_settings | repo_id, ci_required, updated_by, updated_at。リポジトリ単位のCI必須設定（5.10、`repo_merge_rules` と並びを揃えた） |
+| ci_job_defs | job_id, def_name, matrix（JSON）, depends_on（JSON）, when_status。ジョブ行に付随する定義メタデータ（5.44、マイグレーション `0029_ci_enhancements`）。行の無いジョブは従来挙動として扱う |
+| ci_schedules | project_id, repo_id, name, cron, branch, enabled, last_run_at, next_run_at, created_by, created_at, updated_at。CIの cron スケジュール（5.44、マイグレーション `0029_ci_enhancements`） |
 | pr_auto_merge | pr_id, requested_by, method, created_at。自動マージ予約（5.6） |
 | pr_review_marks | pr_id, user_id, head_sha, created_at。レビュー時点の head 記録（5.6） |
 | todo_dismissals | user_id, kind（assigned／review／mention_issue／mention_pr）, ref_id, stamp, created_at。To-Doの完了記録（5.6） |
@@ -596,6 +640,8 @@ CHANGELOG と本書の過去版の節に残っていた内部向けの表記と�
 | repo_redirects | old_key, repo_name, new_key, moved_at。リポジトリのプロジェクト間移動の旧アドレス記録（5.42、マイグレーション `0027_repo_redirects_and_forks`）。案内は移動先プロジェクトのメンバーにだけ出す |
 | repo_forks | repo_id, source_repo_id, created_by, created_at。フォーク関係（ID 参照なのでリネーム・移動で壊れない。5.42） |
 | pr_heads | pr_id, head_repo_id。プロジェクトをまたぐ PR のヘッド側リポジトリ（行が無い PR は同一リポジトリ内。5.42） |
+| releases | repo_id, tag_name, name, body, is_draft, is_prerelease, author_id, created_at, updated_at, published_at（ドラフトの間は 0 として扱う）。GitHub Releases 相当（5.43、マイグレーション `0028_releases`）。(repo_id, tag_name) の一意はアプリ側で担保 |
+| release_assets | release_id, name, size, download_count, content_type, created_at。リリースの添付ファイル索引（5.43）。実体はファイル（`<データディレクトリ>/release_assets/<release_id>/<asset_id>`、ファイル名は行 ID） |
 | project_plugins / plugin_settings | project_id, plugin_id, enabled（既定は無効）/ 設定値 |
 | site_settings | key, value。サイト全体設定（選択中テーマ `theme`、祝日APIのURL `holiday_api_url`、登録受付 `registration_open`、表示タイムゾーンのサイト既定 `timezone`（5.38）） |
 | user_totp | user_id, secret（base32。TOTPの性質上復号可能な形で保持）, confirmed_at（0＝設定中・未確認）, created_at。ユーザーの二要素認証（5.11、マイグレーション `0017_hardening`） |

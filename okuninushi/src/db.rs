@@ -502,6 +502,29 @@ const CI_VARIABLES: Cols = &[
     ("protected", I), ("created_by", I), ("created_at", I),
     ("updated_at", I),
 ];
+// Per-job execution metadata the ci_jobs row itself does not
+// carry (DESIGN.md 5.44): the definition name (matrix instances
+// share one definition but have distinct display names), the
+// matrix combination as a JSON object, the depends_on definition
+// names as a JSON array, and the when.status gate. Kept in a side
+// table so the ci_jobs shape never changes: a job with NO row
+// here is a pre-5.44 job and reads as (def_name = its own name,
+// no matrix, no dependencies, status gate "success").
+const CI_JOB_DEFS: Cols = &[
+    ("job_id", I), ("def_name", T), ("matrix", T),
+    ("depends_on", T), ("when_status", T),
+];
+// Pipeline schedules (DESIGN.md 5.44): a cron expression and a
+// branch per repository, registered in the project settings. The
+// server evaluates due schedules lazily, piggybacking on runner
+// polling like the other CI sweeps; next_run_at is a Unix second
+// computed with the site time zone's fixed offset.
+const CI_SCHEDULES: Cols = &[
+    ("project_id", I), ("repo_id", I), ("name", T), ("cron", T),
+    ("branch", T), ("enabled", I), ("last_run_at", I),
+    ("next_run_at", I), ("created_by", I), ("created_at", I),
+    ("updated_at", I),
+];
 const CI_REPO_SETTINGS: Cols = &[
     ("repo_id", I), ("ci_required", I), ("updated_by", I),
     ("updated_at", I),
@@ -627,6 +650,24 @@ const REPO_FORKS: Cols = &[
 // Absence of a row means the classic same-repository PR, so
 // pre-existing PRs behave exactly as before.
 const PR_HEADS: Cols = &[("pr_id", I), ("head_repo_id", I)];
+// Releases (GitHub Releases equivalent, 5.43): one row per
+// release of a repository, keyed by its git tag. Drafts carry
+// published_at = 0 and are visible only to project members with
+// a write role. The tag itself lives in the git repository; the
+// row holds the presentation (title / notes / flags).
+const RELEASES: Cols = &[
+    ("repo_id", I), ("tag_name", T), ("name", T), ("body", T),
+    ("is_draft", I), ("is_prerelease", I), ("author_id", I),
+    ("created_at", I), ("updated_at", I), ("published_at", I),
+];
+// Release assets: one row per attached file. The bytes live on
+// disk under <data_dir>/release_assets/<release_id>/<asset_id>
+// (the rowid is the file name, so a stored file can never escape
+// its directory whatever the display name says).
+const RELEASE_ASSETS: Cols = &[
+    ("release_id", I), ("name", T), ("size", I),
+    ("download_count", I), ("content_type", T), ("created_at", I),
+];
 const BLOB_COMMENTS: Cols = &[
     ("repo_id", I), ("commit_sha", T), ("path", T), ("line", I),
     ("user_id", I), ("body", T), ("created_at", I),
@@ -706,8 +747,12 @@ const ALL_TABLES: &[(&str, Cols)] = &[
     ("repo_redirects", REPO_REDIRECTS),
     ("repo_forks", REPO_FORKS),
     ("pr_heads", PR_HEADS),
+    ("releases", RELEASES),
+    ("release_assets", RELEASE_ASSETS),
     ("blob_comments", BLOB_COMMENTS),
     ("ci_artifacts", CI_ARTIFACTS),
+    ("ci_job_defs", CI_JOB_DEFS),
+    ("ci_schedules", CI_SCHEDULES),
     ("schema_meta", SCHEMA_META),
     ("search_docs", SEARCH_DOCS),
 ];
@@ -745,6 +790,8 @@ const SCHEMA_STEPS: &[&str] = &[
     "0025_user_timezones",
     "0026_password_change_required",
     "0027_repo_redirects_and_forks",
+    "0028_releases",
+    "0029_ci_enhancements",
 ];
 
 pub fn open_db(path: &Path) -> Result<Connection> {
@@ -1728,6 +1775,234 @@ pub fn pr_head_repo(conn: &Connection, pr_id: i64) -> Result<Option<Repository>>
 pub fn pr_head_repo_id(conn: &Connection, pr_id: i64) -> Result<Option<i64>> {
     Ok(find_one(conn, "pr_heads", |r| gi(r, PR_HEADS, "pr_id") == pr_id)?
         .map(|r| gi(&r, PR_HEADS, "head_repo_id")))
+}
+
+// ---------- releases ----------
+
+#[derive(Debug, Clone)]
+pub struct Release {
+    pub id: i64,
+    pub repo_id: i64,
+    pub tag_name: String,
+    pub name: String,
+    pub body: String,
+    pub is_draft: bool,
+    pub is_prerelease: bool,
+    pub author_id: i64,
+    pub created_at: i64,
+    pub updated_at: i64,
+    /// 0 while the release is a draft.
+    pub published_at: i64,
+}
+
+#[derive(Debug, Clone)]
+pub struct ReleaseAsset {
+    pub id: i64,
+    pub release_id: i64,
+    pub name: String,
+    pub size: i64,
+    pub download_count: i64,
+    pub content_type: String,
+    pub created_at: i64,
+}
+
+fn row_to_release(r: &Row) -> Release {
+    Release {
+        id: r.rowid as i64,
+        repo_id: gi(r, RELEASES, "repo_id"),
+        tag_name: gs(r, RELEASES, "tag_name"),
+        name: gs(r, RELEASES, "name"),
+        body: gs(r, RELEASES, "body"),
+        is_draft: gi(r, RELEASES, "is_draft") != 0,
+        is_prerelease: gi(r, RELEASES, "is_prerelease") != 0,
+        author_id: gi(r, RELEASES, "author_id"),
+        created_at: gi(r, RELEASES, "created_at"),
+        updated_at: gi(r, RELEASES, "updated_at"),
+        published_at: gi(r, RELEASES, "published_at"),
+    }
+}
+
+fn row_to_release_asset(r: &Row) -> ReleaseAsset {
+    ReleaseAsset {
+        id: r.rowid as i64,
+        release_id: gi(r, RELEASE_ASSETS, "release_id"),
+        name: gs(r, RELEASE_ASSETS, "name"),
+        size: gi(r, RELEASE_ASSETS, "size"),
+        download_count: gi(r, RELEASE_ASSETS, "download_count"),
+        content_type: gs(r, RELEASE_ASSETS, "content_type"),
+        created_at: gi(r, RELEASE_ASSETS, "created_at"),
+    }
+}
+
+/// Create a release row. One release per (repository, tag): a
+/// second row for the same tag is a uniqueness error, mirroring
+/// GitHub (a tag can carry only one release).
+pub fn create_release(
+    conn: &Connection,
+    repo_id: i64,
+    tag_name: &str,
+    name: &str,
+    body: &str,
+    is_draft: bool,
+    is_prerelease: bool,
+    author_id: i64,
+) -> Result<Release> {
+    if release_by_tag(conn, repo_id, tag_name)?.is_some() {
+        return Err(unique_err("releases.repo_id, releases.tag_name"));
+    }
+    let now = now_unix();
+    let id = ins(conn, "releases", RELEASES, &[
+        ("repo_id", vi(repo_id)),
+        ("tag_name", vt(tag_name)),
+        ("name", vt(name)),
+        ("body", vt(body)),
+        ("is_draft", vi(is_draft as i64)),
+        ("is_prerelease", vi(is_prerelease as i64)),
+        ("author_id", vi(author_id)),
+        ("created_at", vi(now)),
+        ("updated_at", vi(now)),
+        ("published_at", vi(if is_draft { 0 } else { now })),
+    ])?;
+    release_by_id(conn, id).map(|r| r.expect("just inserted"))
+}
+
+pub fn release_by_id(conn: &Connection, id: i64) -> Result<Option<Release>> {
+    Ok(get_row(conn, "releases", id)?.map(|r| row_to_release(&r)))
+}
+
+pub fn release_by_tag(
+    conn: &Connection,
+    repo_id: i64,
+    tag_name: &str,
+) -> Result<Option<Release>> {
+    Ok(find_one(conn, "releases", |r| {
+        gi(r, RELEASES, "repo_id") == repo_id && gs(r, RELEASES, "tag_name") == tag_name
+    })?
+    .map(|r| row_to_release(&r)))
+}
+
+/// All releases of a repository, newest first (by creation).
+pub fn list_releases(conn: &Connection, repo_id: i64) -> Result<Vec<Release>> {
+    let mut out: Vec<Release> = scan(conn, "releases")?
+        .iter()
+        .filter(|r| gi(r, RELEASES, "repo_id") == repo_id)
+        .map(row_to_release)
+        .collect();
+    out.sort_by(|a, b| b.id.cmp(&a.id));
+    Ok(out)
+}
+
+/// Update the editable fields of a release. `tag_name` changes
+/// are checked against the one-release-per-tag rule. Publishing
+/// (draft -> published) stamps `published_at` the first time;
+/// unpublishing keeps the original stamp, as GitHub does not
+/// expose it for drafts anyway (readers see 0 while drafted —
+/// see `release_json` / the web pages, which key on is_draft).
+pub fn update_release(
+    conn: &Connection,
+    id: i64,
+    tag_name: &str,
+    name: &str,
+    body: &str,
+    is_draft: bool,
+    is_prerelease: bool,
+) -> Result<()> {
+    let current = match release_by_id(conn, id)? {
+        Some(r) => r,
+        None => return Ok(()),
+    };
+    if tag_name != current.tag_name
+        && release_by_tag(conn, current.repo_id, tag_name)?.is_some()
+    {
+        return Err(unique_err("releases.repo_id, releases.tag_name"));
+    }
+    let now = now_unix();
+    let published_at = if is_draft {
+        current.published_at
+    } else if current.published_at == 0 {
+        now
+    } else {
+        current.published_at
+    };
+    patch(conn, "releases", id, &[
+        ("tag_name", vt(tag_name)),
+        ("name", vt(name)),
+        ("body", vt(body)),
+        ("is_draft", vi(is_draft as i64)),
+        ("is_prerelease", vi(is_prerelease as i64)),
+        ("updated_at", vi(now)),
+        ("published_at", vi(published_at)),
+    ])
+}
+
+/// Delete a release and its asset rows. The caller removes the
+/// asset files from disk (their directory is keyed by release id).
+pub fn delete_release(conn: &Connection, id: i64) -> Result<()> {
+    let assets: Vec<i64> = scan(conn, "release_assets")?
+        .iter()
+        .filter(|r| gi(r, RELEASE_ASSETS, "release_id") == id)
+        .map(|r| r.rowid as i64)
+        .collect();
+    for aid in assets {
+        del(conn, "release_assets", aid)?;
+    }
+    del(conn, "releases", id)
+}
+
+pub fn create_release_asset(
+    conn: &Connection,
+    release_id: i64,
+    name: &str,
+    size: i64,
+    content_type: &str,
+) -> Result<ReleaseAsset> {
+    let now = now_unix();
+    let id = ins(conn, "release_assets", RELEASE_ASSETS, &[
+        ("release_id", vi(release_id)),
+        ("name", vt(name)),
+        ("size", vi(size)),
+        ("download_count", vi(0)),
+        ("content_type", vt(content_type)),
+        ("created_at", vi(now)),
+    ])?;
+    Ok(ReleaseAsset {
+        id,
+        release_id,
+        name: name.to_string(),
+        size,
+        download_count: 0,
+        content_type: content_type.to_string(),
+        created_at: now,
+    })
+}
+
+pub fn release_asset_by_id(conn: &Connection, id: i64) -> Result<Option<ReleaseAsset>> {
+    Ok(get_row(conn, "release_assets", id)?.map(|r| row_to_release_asset(&r)))
+}
+
+/// Assets of one release, in upload order.
+pub fn list_release_assets(conn: &Connection, release_id: i64) -> Result<Vec<ReleaseAsset>> {
+    let mut out: Vec<ReleaseAsset> = scan(conn, "release_assets")?
+        .iter()
+        .filter(|r| gi(r, RELEASE_ASSETS, "release_id") == release_id)
+        .map(row_to_release_asset)
+        .collect();
+    out.sort_by_key(|a| a.id);
+    Ok(out)
+}
+
+pub fn delete_release_asset(conn: &Connection, id: i64) -> Result<()> {
+    del(conn, "release_assets", id)
+}
+
+pub fn increment_asset_downloads(conn: &Connection, id: i64) -> Result<()> {
+    let current = release_asset_by_id(conn, id)?;
+    if let Some(a) = current {
+        patch(conn, "release_assets", id, &[
+            ("download_count", vi(a.download_count + 1)),
+        ])?;
+    }
+    Ok(())
 }
 
 // ---------- issues ----------
@@ -5359,6 +5634,355 @@ pub fn list_ci_jobs(conn: &Connection, pipeline_id: i64) -> Result<Vec<CiJob>> {
     Ok(out)
 }
 
+// ----- CI job metadata + schedules (DESIGN.md 5.44) -----
+
+/// Execution metadata of one job row (see the CI_JOB_DEFS table
+/// comment). A job without a metadata row — every job created
+/// before 5.44 — reads as the legacy default.
+#[derive(Debug, Clone, PartialEq)]
+pub struct CiJobMeta {
+    pub def_name: String,
+    pub matrix: Vec<(String, String)>,
+    pub depends_on: Vec<String>,
+    /// "success" | "always" | "failure" (the `when.status` gate).
+    pub when_status: String,
+}
+
+impl CiJobMeta {
+    pub fn legacy(job: &CiJob) -> CiJobMeta {
+        CiJobMeta {
+            def_name: job.name.clone(),
+            matrix: Vec::new(),
+            depends_on: Vec::new(),
+            when_status: "success".to_string(),
+        }
+    }
+}
+
+fn json_escape(s: &str) -> String {
+    let mut out = String::with_capacity(s.len() + 2);
+    for c in s.chars() {
+        match c {
+            '"' => out.push_str("\\\""),
+            '\\' => out.push_str("\\\\"),
+            '\n' => out.push_str("\\n"),
+            '\r' => out.push_str("\\r"),
+            '\t' => out.push_str("\\t"),
+            c if (c as u32) < 0x20 => out.push_str(&format!("\\u{:04x}", c as u32)),
+            c => out.push(c),
+        }
+    }
+    out
+}
+
+fn matrix_to_json(matrix: &[(String, String)]) -> String {
+    let items: Vec<String> = matrix
+        .iter()
+        .map(|(k, v)| format!("\"{}\":\"{}\"", json_escape(k), json_escape(v)))
+        .collect();
+    format!("{{{}}}", items.join(","))
+}
+
+fn names_to_json(names: &[String]) -> String {
+    let items: Vec<String> = names
+        .iter()
+        .map(|n| format!("\"{}\"", json_escape(n)))
+        .collect();
+    format!("[{}]", items.join(","))
+}
+
+/// Parse the two JSON shapes ci_job_defs stores (a flat string
+/// object and a string array), written by the encoders above.
+/// Anything unexpected reads as empty: the metadata is advisory
+/// scheduling data, never worth failing a claim over.
+fn parse_json_string_list(text: &str) -> Vec<String> {
+    let v = omoikane_json_parse(text);
+    match v {
+        Some(JsonShape::Array(items)) => items,
+        _ => Vec::new(),
+    }
+}
+
+fn parse_json_string_map(text: &str) -> Vec<(String, String)> {
+    match omoikane_json_parse(text) {
+        Some(JsonShape::Object(pairs)) => pairs,
+        _ => Vec::new(),
+    }
+}
+
+enum JsonShape {
+    Array(Vec<String>),
+    Object(Vec<(String, String)>),
+}
+
+/// A tiny reader for flat JSON string arrays / objects (the only
+/// shapes stored in ci_job_defs). Not a general JSON parser.
+fn omoikane_json_parse(text: &str) -> Option<JsonShape> {
+    let chars: Vec<char> = text.chars().collect();
+    let mut pos = 0usize;
+    fn skip_ws(chars: &[char], pos: &mut usize) {
+        while *pos < chars.len() && chars[*pos].is_whitespace() {
+            *pos += 1;
+        }
+    }
+    fn parse_string(chars: &[char], pos: &mut usize) -> Option<String> {
+        if *pos >= chars.len() || chars[*pos] != '"' {
+            return None;
+        }
+        *pos += 1;
+        let mut out = String::new();
+        while *pos < chars.len() {
+            let c = chars[*pos];
+            *pos += 1;
+            match c {
+                '"' => return Some(out),
+                '\\' => {
+                    if *pos >= chars.len() {
+                        return None;
+                    }
+                    let e = chars[*pos];
+                    *pos += 1;
+                    match e {
+                        'n' => out.push('\n'),
+                        'r' => out.push('\r'),
+                        't' => out.push('\t'),
+                        '"' => out.push('"'),
+                        '\\' => out.push('\\'),
+                        '/' => out.push('/'),
+                        _ => return None,
+                    }
+                }
+                c => out.push(c),
+            }
+        }
+        None
+    }
+    skip_ws(&chars, &mut pos);
+    if pos >= chars.len() {
+        return None;
+    }
+    match chars[pos] {
+        '[' => {
+            pos += 1;
+            let mut items = Vec::new();
+            skip_ws(&chars, &mut pos);
+            if pos < chars.len() && chars[pos] == ']' {
+                return Some(JsonShape::Array(items));
+            }
+            loop {
+                skip_ws(&chars, &mut pos);
+                items.push(parse_string(&chars, &mut pos)?);
+                skip_ws(&chars, &mut pos);
+                match chars.get(pos) {
+                    Some(',') => pos += 1,
+                    Some(']') => return Some(JsonShape::Array(items)),
+                    _ => return None,
+                }
+            }
+        }
+        '{' => {
+            pos += 1;
+            let mut pairs = Vec::new();
+            skip_ws(&chars, &mut pos);
+            if pos < chars.len() && chars[pos] == '}' {
+                return Some(JsonShape::Object(pairs));
+            }
+            loop {
+                skip_ws(&chars, &mut pos);
+                let key = parse_string(&chars, &mut pos)?;
+                skip_ws(&chars, &mut pos);
+                if chars.get(pos) != Some(&':') {
+                    return None;
+                }
+                pos += 1;
+                skip_ws(&chars, &mut pos);
+                let value = parse_string(&chars, &mut pos)?;
+                pairs.push((key, value));
+                skip_ws(&chars, &mut pos);
+                match chars.get(pos) {
+                    Some(',') => pos += 1,
+                    Some('}') => return Some(JsonShape::Object(pairs)),
+                    _ => return None,
+                }
+            }
+        }
+        _ => None,
+    }
+}
+
+pub fn create_ci_job_meta(
+    conn: &Connection,
+    job_id: i64,
+    def_name: &str,
+    matrix: &[(String, String)],
+    depends_on: &[String],
+    when_status: &str,
+) -> Result<()> {
+    ins(conn, "ci_job_defs", CI_JOB_DEFS, &[
+        ("job_id", vi(job_id)),
+        ("def_name", vt(def_name)),
+        ("matrix", vt(&matrix_to_json(matrix))),
+        ("depends_on", vt(&names_to_json(depends_on))),
+        ("when_status", vt(when_status)),
+    ])?;
+    Ok(())
+}
+
+/// Metadata of every job of one pipeline, keyed by job id. Jobs
+/// without a row are absent; callers fall back to
+/// `CiJobMeta::legacy`.
+pub fn ci_job_metas(
+    conn: &Connection,
+    pipeline_id: i64,
+) -> Result<std::collections::HashMap<i64, CiJobMeta>> {
+    let job_ids: std::collections::HashSet<i64> = scan(conn, "ci_jobs")?
+        .iter()
+        .filter(|r| gi(r, CI_JOBS, "pipeline_id") == pipeline_id)
+        .map(|r| r.rowid as i64)
+        .collect();
+    let mut out = std::collections::HashMap::new();
+    for r in scan(conn, "ci_job_defs")? {
+        let job_id = gi(&r, CI_JOB_DEFS, "job_id");
+        if !job_ids.contains(&job_id) {
+            continue;
+        }
+        out.insert(job_id, CiJobMeta {
+            def_name: gs(&r, CI_JOB_DEFS, "def_name"),
+            matrix: parse_json_string_map(&gs(&r, CI_JOB_DEFS, "matrix")),
+            depends_on: parse_json_string_list(&gs(&r, CI_JOB_DEFS, "depends_on")),
+            when_status: gs(&r, CI_JOB_DEFS, "when_status"),
+        });
+    }
+    Ok(out)
+}
+
+/// The metadata of one job, with the legacy fallback applied.
+pub fn ci_job_meta(conn: &Connection, job: &CiJob) -> Result<CiJobMeta> {
+    let metas = ci_job_metas(conn, job.pipeline_id)?;
+    Ok(metas.get(&job.id).cloned().unwrap_or_else(|| CiJobMeta::legacy(job)))
+}
+
+#[derive(Debug, Clone)]
+pub struct CiSchedule {
+    pub id: i64,
+    pub project_id: i64,
+    pub repo_id: i64,
+    pub name: String,
+    pub cron: String,
+    pub branch: String,
+    pub enabled: bool,
+    pub last_run_at: i64,
+    pub next_run_at: i64,
+    pub created_by: i64,
+    pub created_at: i64,
+    pub updated_at: i64,
+}
+
+fn row_to_ci_schedule(r: &Row) -> CiSchedule {
+    CiSchedule {
+        id: r.rowid as i64,
+        project_id: gi(r, CI_SCHEDULES, "project_id"),
+        repo_id: gi(r, CI_SCHEDULES, "repo_id"),
+        name: gs(r, CI_SCHEDULES, "name"),
+        cron: gs(r, CI_SCHEDULES, "cron"),
+        branch: gs(r, CI_SCHEDULES, "branch"),
+        enabled: gi(r, CI_SCHEDULES, "enabled") != 0,
+        last_run_at: gi(r, CI_SCHEDULES, "last_run_at"),
+        next_run_at: gi(r, CI_SCHEDULES, "next_run_at"),
+        created_by: gi(r, CI_SCHEDULES, "created_by"),
+        created_at: gi(r, CI_SCHEDULES, "created_at"),
+        updated_at: gi(r, CI_SCHEDULES, "updated_at"),
+    }
+}
+
+pub fn create_ci_schedule(
+    conn: &Connection,
+    project_id: i64,
+    repo_id: i64,
+    name: &str,
+    cron: &str,
+    branch: &str,
+    next_run_at: i64,
+    created_by: i64,
+) -> Result<CiSchedule> {
+    let now = now_unix();
+    let id = ins(conn, "ci_schedules", CI_SCHEDULES, &[
+        ("project_id", vi(project_id)),
+        ("repo_id", vi(repo_id)),
+        ("name", vt(name)),
+        ("cron", vt(cron)),
+        ("branch", vt(branch)),
+        ("enabled", vi(1)),
+        ("last_run_at", vi(0)),
+        ("next_run_at", vi(next_run_at)),
+        ("created_by", vi(created_by)),
+        ("created_at", vi(now)),
+        ("updated_at", vi(now)),
+    ])?;
+    Ok(ci_schedule_by_id(conn, id)?.expect("schedule just created"))
+}
+
+pub fn ci_schedule_by_id(conn: &Connection, id: i64) -> Result<Option<CiSchedule>> {
+    let row = find_one(conn, "ci_schedules", |r| r.rowid as i64 == id)?;
+    Ok(row.as_ref().map(row_to_ci_schedule))
+}
+
+pub fn list_ci_schedules(conn: &Connection, project_id: i64) -> Result<Vec<CiSchedule>> {
+    let mut out: Vec<CiSchedule> = scan(conn, "ci_schedules")?
+        .iter()
+        .filter(|r| gi(r, CI_SCHEDULES, "project_id") == project_id)
+        .map(row_to_ci_schedule)
+        .collect();
+    out.sort_by_key(|s| s.id);
+    Ok(out)
+}
+
+/// Enabled schedules whose next run time has arrived.
+pub fn due_ci_schedules(conn: &Connection, now: i64) -> Result<Vec<CiSchedule>> {
+    let mut out: Vec<CiSchedule> = scan(conn, "ci_schedules")?
+        .iter()
+        .map(row_to_ci_schedule)
+        .filter(|s| s.enabled && s.next_run_at > 0 && s.next_run_at <= now)
+        .collect();
+    out.sort_by_key(|s| s.id);
+    Ok(out)
+}
+
+pub fn set_ci_schedule_enabled(conn: &Connection, id: i64, enabled: bool) -> Result<()> {
+    if let Some(r) = find_one(conn, "ci_schedules", |r| r.rowid as i64 == id)? {
+        patch(conn, "ci_schedules", r.rowid as i64, &[
+            ("enabled", vi(enabled as i64)),
+            ("updated_at", vi(now_unix())),
+        ])?;
+    }
+    Ok(())
+}
+
+pub fn delete_ci_schedule(conn: &Connection, id: i64) -> Result<()> {
+    if let Some(r) = find_one(conn, "ci_schedules", |r| r.rowid as i64 == id)? {
+        conn.db.delete("ci_schedules", r.rowid as u64)?;
+    }
+    Ok(())
+}
+
+/// Record a schedule firing: the last-run time and the next run
+/// computed from the (possibly unchanged) expression.
+pub fn mark_ci_schedule_run(
+    conn: &Connection,
+    id: i64,
+    last_run_at: i64,
+    next_run_at: i64,
+) -> Result<()> {
+    if let Some(r) = find_one(conn, "ci_schedules", |r| r.rowid as i64 == id)? {
+        patch(conn, "ci_schedules", r.rowid as i64, &[
+            ("last_run_at", vi(last_run_at)),
+            ("next_run_at", vi(next_run_at)),
+            ("updated_at", vi(now_unix())),
+        ])?;
+    }
+    Ok(())
+}
+
 /// Every pipeline of one project across its repositories, newest
 /// first (by creation; pipeline numbers are per-repository, so the
 /// project view orders by row id). Backs the project-level pipeline
@@ -5446,25 +6070,124 @@ fn ci_stage_order(jobs: &[CiJob]) -> Vec<String> {
     order
 }
 
-/// Whether `job`'s stage may start: every job in an earlier stage is
-/// terminal and none of them failed without allow_failure.
-fn ci_stage_passed(jobs: &[CiJob], order: &[String], stage: &str) -> bool {
-    let upto = order.iter().position(|s| s == stage).unwrap_or(0);
+/// A job outcome that blocks dependents and later stages: a
+/// required job failed, or a job was canceled.
+fn ci_job_blocking(j: &CiJob) -> bool {
+    (j.status == "failed" && !j.allow_failure) || j.status == "canceled"
+}
+
+/// A terminal outcome a `when.status: success` dependent must not
+/// run after: a blocking failure, or a skip (skips cascade along
+/// depends_on chains).
+fn ci_job_bad_terminal(j: &CiJob) -> bool {
+    ci_job_blocking(j) || j.status == "skipped"
+}
+
+/// The definition name a job row belongs to (matrix instances
+/// share their definition's name; legacy rows without metadata
+/// are their own definition).
+fn ci_def_name(
+    metas: &std::collections::HashMap<i64, CiJobMeta>,
+    job: &CiJob,
+) -> String {
+    metas
+        .get(&job.id)
+        .map(|m| m.def_name.clone())
+        .unwrap_or_else(|| job.name.clone())
+}
+
+fn ci_meta_of<'a>(
+    metas: &'a std::collections::HashMap<i64, CiJobMeta>,
+    job: &CiJob,
+) -> CiJobMeta {
+    metas.get(&job.id).cloned().unwrap_or_else(|| CiJobMeta::legacy(job))
+}
+
+/// All rows belonging to the definitions `job` depends on.
+fn ci_dep_rows<'a>(
+    jobs: &'a [CiJob],
+    metas: &std::collections::HashMap<i64, CiJobMeta>,
+    job: &CiJob,
+) -> Vec<&'a CiJob> {
+    let meta = ci_meta_of(metas, job);
+    if meta.depends_on.is_empty() {
+        return Vec::new();
+    }
+    jobs.iter()
+        .filter(|j| meta.depends_on.contains(&ci_def_name(metas, j)))
+        .collect()
+}
+
+/// Whether a pending job may be claimed now (DESIGN.md 5.44):
+/// every earlier-stage job and every dependency must be finished,
+/// and the job's `when.status` gate must accept their outcomes.
+/// Without metadata (pre-5.44 pipelines) every job has the
+/// "success" gate and no dependencies, which reduces this to the
+/// historical stage gate.
+fn ci_job_claimable(
+    jobs: &[CiJob],
+    metas: &std::collections::HashMap<i64, CiJobMeta>,
+    job: &CiJob,
+) -> bool {
+    let order = ci_stage_order(jobs);
+    let my_idx = order.iter().position(|s| s == &job.stage).unwrap_or(0);
+    let mut earlier_blocking = false;
     for j in jobs {
         let idx = order.iter().position(|s| s == &j.stage).unwrap_or(0);
-        if idx < upto {
+        if idx < my_idx {
             if !ci_job_terminal(&j.status) {
                 return false;
             }
-            if j.status == "failed" && !j.allow_failure {
-                return false;
-            }
-            if j.status == "canceled" {
-                return false;
+            if ci_job_blocking(j) {
+                earlier_blocking = true;
             }
         }
     }
-    true
+    let deps = ci_dep_rows(jobs, metas, job);
+    if deps.iter().any(|j| !ci_job_terminal(&j.status)) {
+        return false;
+    }
+    let dep_bad = deps.iter().any(|j| ci_job_bad_terminal(j));
+    let dep_failure_evidence = deps
+        .iter()
+        .any(|j| ci_job_blocking(j) || j.status == "skipped");
+    // Same-stage relations matter only to the "failure" gate: a
+    // failure job watches the regular jobs of its own stage (they
+    // run in parallel with it, so their outcomes are part of what
+    // it reacts to), but not other failure-gated jobs — two of
+    // those waiting on each other would deadlock.
+    let mut same_stage_blocking = false;
+    let mut same_stage_open = false;
+    for j in jobs {
+        let idx = order.iter().position(|s| s == &j.stage).unwrap_or(0);
+        if idx == my_idx && j.id != job.id {
+            if ci_job_blocking(j) {
+                same_stage_blocking = true;
+            }
+            if !ci_job_terminal(&j.status)
+                && ci_meta_of(metas, j).when_status != "failure"
+            {
+                same_stage_open = true;
+            }
+        }
+    }
+    match ci_meta_of(metas, job).when_status.as_str() {
+        // Runs once everything before it finished, whatever the
+        // outcomes were.
+        "always" => true,
+        // Runs only when something it follows has failed (a
+        // blocking failure in an earlier stage, in its own stage,
+        // or among its dependencies — or a dependency that was
+        // skipped because of one), and everything it watches has
+        // finished.
+        "failure" => {
+            !same_stage_open
+                && (earlier_blocking || same_stage_blocking || dep_failure_evidence)
+        }
+        // The historical gate: no blocking failure before it and
+        // no bad dependency outcome.
+        _ => !earlier_blocking && !dep_bad,
+    }
 }
 
 /// Recompute a pipeline's status from its jobs (DESIGN.md 5.10):
@@ -5483,29 +6206,92 @@ pub fn recompute_ci_pipeline(conn: &Connection, pipeline_id: i64) -> Result<Stri
     if jobs.is_empty() {
         return Ok(pipeline.status);
     }
-    let order = ci_stage_order(&jobs);
-    // Skip pending jobs in stages after a stage whose required job
-    // failed (or was canceled).
-    let mut blocked_from: Option<usize> = None;
-    for (idx, stage) in order.iter().enumerate() {
-        let stage_blocked = jobs.iter().any(|j| {
-            &j.stage == stage
-                && ((j.status == "failed" && !j.allow_failure) || j.status == "canceled")
-        });
-        if stage_blocked {
-            blocked_from = Some(idx);
+    let metas = ci_job_metas(conn, pipeline_id).unwrap_or_default();
+    // Skip pending jobs that can never run, to a fixpoint (skips
+    // cascade along depends_on chains):
+    // - a `when.status: success` job (every pre-5.44 job) is
+    //   skipped when an earlier stage holds a blocking failure or
+    //   one of its dependencies ended badly;
+    // - an `always` job is never skipped here (it runs once its
+    //   predecessors are finished, whatever happened);
+    // - a `failure` job is skipped when nothing in the pipeline
+    //   has failed and nothing it watches (its dependencies and
+    //   its earlier stages) can still fail.
+    loop {
+        let order = ci_stage_order(&jobs);
+        let any_blocking = jobs.iter().any(ci_job_blocking);
+        // Jobs that can still produce a failure: pending jobs
+        // whose gate is not "failure", plus failure-gated jobs
+        // watching one of those (through depends_on, or through
+        // an earlier stage they would run after).
+        let mut can_still_fail: std::collections::HashSet<i64> = jobs
+            .iter()
+            .filter(|j| {
+                j.status == "pending" && ci_meta_of(&metas, j).when_status != "failure"
+            })
+            .map(|j| j.id)
+            .collect();
+        loop {
+            let mut grew = false;
+            for j in jobs.iter().filter(|j| j.status == "pending") {
+                if can_still_fail.contains(&j.id) {
+                    continue;
+                }
+                let my_idx = order.iter().position(|s| s == &j.stage).unwrap_or(0);
+                // Watched jobs: dependencies, earlier stages, and
+                // the regular (not failure-gated) jobs of the
+                // same stage — the same set the claim gate uses.
+                let watches_live = ci_dep_rows(&jobs, &metas, j)
+                    .iter()
+                    .any(|d| can_still_fail.contains(&d.id))
+                    || jobs.iter().any(|o| {
+                        let o_idx =
+                            order.iter().position(|s| s == &o.stage).unwrap_or(0);
+                        (o_idx < my_idx
+                            || (o_idx == my_idx
+                                && o.id != j.id
+                                && ci_meta_of(&metas, o).when_status != "failure"))
+                            && can_still_fail.contains(&o.id)
+                    });
+                if watches_live {
+                    can_still_fail.insert(j.id);
+                    grew = true;
+                }
+            }
+            if !grew {
+                break;
+            }
+        }
+        let mut to_skip: Vec<i64> = Vec::new();
+        for j in jobs.iter().filter(|j| j.status == "pending") {
+            let meta = ci_meta_of(&metas, j);
+            let skip = match meta.when_status.as_str() {
+                "always" => false,
+                "failure" => !any_blocking && !can_still_fail.contains(&j.id),
+                _ => {
+                    let my_idx = order.iter().position(|s| s == &j.stage).unwrap_or(0);
+                    let earlier_blocking = jobs.iter().any(|o| {
+                        order.iter().position(|s| s == &o.stage).unwrap_or(0) < my_idx
+                            && ci_job_blocking(o)
+                    });
+                    let dep_bad = ci_dep_rows(&jobs, &metas, j)
+                        .iter()
+                        .any(|d| ci_job_bad_terminal(d));
+                    earlier_blocking || dep_bad
+                }
+            };
+            if skip {
+                to_skip.push(j.id);
+            }
+        }
+        if to_skip.is_empty() {
             break;
         }
-    }
-    if let Some(from) = blocked_from {
-        for j in &jobs {
-            let idx = order.iter().position(|s| s == &j.stage).unwrap_or(0);
-            if idx > from && j.status == "pending" {
-                patch_ci_job(conn, j.id, &[
-                    ("status", vt("skipped")),
-                    ("finished_at", vi(now_unix())),
-                ])?;
-            }
+        for id in &to_skip {
+            patch_ci_job(conn, *id, &[
+                ("status", vt("skipped")),
+                ("finished_at", vi(now_unix())),
+            ])?;
         }
         jobs = list_ci_jobs(conn, pipeline_id)?;
     }
@@ -5700,9 +6486,14 @@ pub fn claim_next_ci_job(
     for pid in affected {
         let _ = recompute_ci_pipeline(conn, pid)?;
     }
-    // Selection: oldest pending job whose stage gate has passed.
-    // A runner with a project scope only sees jobs
-    // from its allowed projects; an empty scope means all projects.
+    // Selection: oldest pending job whose gates pass (stage,
+    // depends_on, when.status — see ci_job_claimable). A runner
+    // with a project scope only sees jobs from its allowed
+    // projects; an empty scope means all projects. Before
+    // selecting, recompute the candidate pipelines so jobs that
+    // can never run (e.g. a when.status=failure job in a pipeline
+    // where nothing failed) settle as skipped instead of
+    // lingering as pending.
     let scope = hayatama_project_scope(conn, runner_id)?;
     let mut pending: Vec<CiJob> = scan(conn, "ci_jobs")?
         .iter()
@@ -5710,6 +6501,25 @@ pub fn claim_next_ci_job(
         .filter(|j| j.status == "pending")
         .collect();
     pending.sort_by_key(|j| j.id);
+    {
+        let mut recomputed: Vec<i64> = Vec::new();
+        for job in &pending {
+            if !recomputed.contains(&job.pipeline_id) {
+                recomputed.push(job.pipeline_id);
+                let _ = recompute_ci_pipeline(conn, job.pipeline_id)?;
+            }
+        }
+        pending = scan(conn, "ci_jobs")?
+            .iter()
+            .map(row_to_ci_job)
+            .filter(|j| j.status == "pending")
+            .collect();
+        pending.sort_by_key(|j| j.id);
+    }
+    let mut metas_cache: std::collections::HashMap<
+        i64,
+        std::collections::HashMap<i64, CiJobMeta>,
+    > = std::collections::HashMap::new();
     for job in pending {
         let Some(pipeline) = ci_pipeline_by_id(conn, job.pipeline_id)? else {
             continue;
@@ -5721,8 +6531,10 @@ pub fn claim_next_ci_job(
             continue;
         }
         let jobs = list_ci_jobs(conn, pipeline.id)?;
-        let order = ci_stage_order(&jobs);
-        if !ci_stage_passed(&jobs, &order, &job.stage) {
+        let metas = metas_cache
+            .entry(pipeline.id)
+            .or_insert_with(|| ci_job_metas(conn, pipeline.id).unwrap_or_default());
+        if !ci_job_claimable(&jobs, metas, &job) {
             continue;
         }
         patch_ci_job(conn, job.id, &[
@@ -5977,6 +6789,18 @@ pub fn delete_repository(conn: &Connection, repo_id: i64) -> Result<()> {
             }
         }
         del(conn, "pr_heads", row_id)?;
+    }
+    // Releases of this repository go away with it, asset rows
+    // included. (The asset files live under the data directory,
+    // outside this layer's reach; the web delete handler removes
+    // them before calling here.)
+    let release_rows: Vec<i64> = scan(conn, "releases")?
+        .iter()
+        .filter(|r| gi(r, RELEASES, "repo_id") == repo_id)
+        .map(|r| r.rowid as i64)
+        .collect();
+    for rid in release_rows {
+        delete_release(conn, rid)?;
     }
     del(conn, "repositories", repo_id)
 }

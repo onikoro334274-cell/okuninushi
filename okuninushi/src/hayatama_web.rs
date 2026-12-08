@@ -163,6 +163,7 @@ fn event_label(lang: &str, p: &CiPipeline) -> String {
     match p.event.as_str() {
         "pull_request" => i18n::tf(lang, "ci.event.pr", &[("number", &p.pr_id.to_string())]),
         "manual" => i18n::t(lang, "ci.event.manual"),
+        "schedule" => i18n::t(lang, "ci.event.schedule"),
         _ => i18n::t(lang, "ci.event.push"),
     }
 }
@@ -480,7 +481,7 @@ pub async fn pipeline_manual_run(state: AppState, req: Request) -> Response {
         hayatama::ConfigRead::Ok(y, c) => (y, c),
     };
     match hayatama::create_pipeline_from_config(
-        &state, &ctx.project, &ctx.repo, "manual", &ref_name, &sha, 0, ctx.user.id, &yaml, &cfg,
+        &state, &ctx.project, &ctx.repo, &ctx.disk, "manual", &ref_name, &sha, 0, ctx.user.id, &yaml, &cfg,
     ) {
         Some(p) => web::redirect(&pipeline_url(&ctx, p.number)),
         None => web::redirect(&format!("{list_url}?notice=no_jobs")),
@@ -774,7 +775,7 @@ pub async fn pipeline_rerun_submit(state: AppState, req: Request) -> Response {
         hayatama::ConfigRead::Ok(y, c) => (y, c),
     };
     match hayatama::create_pipeline_from_config(
-        &state, &ctx.project, &ctx.repo, &orig.event, &orig.ref_name, &orig.sha,
+        &state, &ctx.project, &ctx.repo, &ctx.disk, &orig.event, &orig.ref_name, &orig.sha,
         orig.pr_id, ctx.user.id, &yaml, &cfg,
     ) {
         Some(p) => web::redirect(&pipeline_url(&ctx, p.number)),
@@ -1169,6 +1170,97 @@ pub(crate) fn settings_sections(
             forms
         ));
     }
+    // Schedules (DESIGN.md 5.44): cron triggers registered per
+    // repository. Registration itself is the opt-in; the sweep
+    // rides on runner polling, and the next run is shown in the
+    // effective site time zone.
+    if !repos.is_empty() {
+        let schedules = db::list_ci_schedules(&conn, project.id).unwrap_or_default();
+        let mut rows = String::new();
+        for s in &schedules {
+            let repo_name = repos
+                .iter()
+                .find(|r| r.id == s.repo_id)
+                .map(|r| r.name.clone())
+                .unwrap_or_default();
+            let next = if s.enabled && s.next_run_at > 0 {
+                web::fmt_ts(s.next_run_at)
+            } else {
+                "—".to_string()
+            };
+            let state_label = if s.enabled {
+                i18n::t(lang, "ci.schedules.enabled")
+            } else {
+                i18n::t(lang, "ci.schedules.disabled")
+            };
+            rows.push_str(&format!(
+                "<tr><td>{}</td><td>{}</td><td>{}</td><td><code>{}</code></td>\
+                 <td>{}</td><td>{}</td>\
+                 <td><form method=\"post\" action=\"/{}/settings/ci_schedules/toggle\" class=\"inline\">\
+                 {}<input type=\"hidden\" name=\"schedule_id\" value=\"{}\">\
+                 <button type=\"submit\">{}</button></form> \
+                 <form method=\"post\" action=\"/{}/settings/ci_schedules/delete\" class=\"inline\">\
+                 {}<input type=\"hidden\" name=\"schedule_id\" value=\"{}\">\
+                 <button type=\"submit\">{}</button></form></td></tr>",
+                esc(&s.name),
+                esc(&repo_name),
+                esc(&s.branch),
+                esc(&s.cron),
+                esc(&state_label),
+                esc(&next),
+                esc(&project.key),
+                web::csrf_field(csrf),
+                s.id,
+                i18n::t(lang, "ci.schedules.toggle"),
+                esc(&project.key),
+                web::csrf_field(csrf),
+                s.id,
+                i18n::t(lang, "common.delete"),
+            ));
+        }
+        let table = if schedules.is_empty() {
+            format!("<p>{}</p>", i18n::t(lang, "ci.schedules.none"))
+        } else {
+            format!(
+                "<table class=\"list\"><tr><th>{}</th><th>{}</th><th>{}</th><th>{}</th><th>{}</th><th>{}</th><th></th></tr>{}</table>",
+                i18n::t(lang, "ci.schedules.name"),
+                i18n::t(lang, "ci.schedules.repo"),
+                i18n::t(lang, "ci.schedules.branch"),
+                i18n::t(lang, "ci.schedules.cron"),
+                i18n::t(lang, "ci.schedules.state"),
+                i18n::t(lang, "ci.schedules.next"),
+                rows
+            )
+        };
+        let mut repo_options = String::new();
+        for r in &repos {
+            repo_options.push_str(&format!(
+                "<option value=\"{}\">{}</option>",
+                r.id,
+                esc(&r.name)
+            ));
+        }
+        out.push_str(&format!(
+            "<h2>{}</h2><p>{}</p>{}\
+             <form method=\"post\" action=\"/{}/settings/ci_schedules\">{}\
+             <p><label>{} <input type=\"text\" name=\"name\" maxlength=\"80\"></label> \
+             <label>{} <select name=\"repository_id\">{}</select></label> \
+             <label>{} <input type=\"text\" name=\"branch\" value=\"main\" size=\"12\"></label> \
+             <label>{} <input type=\"text\" name=\"cron\" placeholder=\"0 3 * * *\" size=\"14\"></label> \
+             <button type=\"submit\">{}</button></p></form>",
+            i18n::t(lang, "ci.schedules.title"),
+            i18n::t(lang, "ci.schedules.note"),
+            table,
+            esc(&project.key),
+            web::csrf_field(csrf),
+            i18n::t(lang, "ci.schedules.name"),
+            i18n::t(lang, "ci.schedules.repo"),
+            repo_options,
+            i18n::t(lang, "ci.schedules.branch"),
+            i18n::t(lang, "ci.schedules.cron"),
+            i18n::t(lang, "ci.schedules.add"),
+        ));
+    }
     out
 }
 
@@ -1300,6 +1392,106 @@ pub async fn branch_protection_update(state: AppState, req: Request) -> Response
             return web::forbidden();
         }
         let _ = db::set_branch_protection(&conn, repo_id, protection, user.id);
+    }
+    web::redirect(&format!("/{}/settings", project.key))
+}
+
+/// Register a CI schedule (DESIGN.md 5.44). An unparseable cron
+/// expression (or a branch/repo that does not belong) is dropped
+/// silently back to the settings page, the same no-error-surface
+/// style as the other settings forms.
+pub async fn ci_schedule_create(state: AppState, req: Request) -> Response {
+    let (user, project) = match load_admin_project(&state, &req) {
+        Ok(v) => v,
+        Err(r) => return r,
+    };
+    let form = req.form();
+    if !futsunushi::csrf_valid(&req.headers, &web::field(&form, "csrf_token")) {
+        return web::forbidden();
+    }
+    let name = web::field(&form, "name").trim().to_string();
+    let branch = web::field(&form, "branch").trim().to_string();
+    let cron_text = web::field(&form, "cron").trim().to_string();
+    let repo_id: i64 = web::field(&form, "repository_id").parse().unwrap_or(0);
+    let cron_ok = crate::ci_cron::CronExpr::parse(&cron_text).is_ok();
+    if !name.is_empty()
+        && name.chars().count() <= 80
+        && !branch.is_empty()
+        && branch.chars().count() <= 128
+        && cron_ok
+    {
+        let next = hayatama::schedule_next_run(&state, &cron_text, db::now_unix())
+            .unwrap_or(0);
+        let conn = state.db.lock().unwrap();
+        let belongs = db::repo_by_id(&conn, repo_id)
+            .ok()
+            .flatten()
+            .map(|r| r.project_id == project.id)
+            .unwrap_or(false);
+        let count = db::list_ci_schedules(&conn, project.id)
+            .map(|v| v.len())
+            .unwrap_or(0);
+        if belongs && count < 32 {
+            let _ = db::create_ci_schedule(
+                &conn, project.id, repo_id, &name, &cron_text, &branch, next, user.id,
+            );
+        }
+    }
+    web::redirect(&format!("/{}/settings", project.key))
+}
+
+pub async fn ci_schedule_toggle(state: AppState, req: Request) -> Response {
+    let (_user, project) = match load_admin_project(&state, &req) {
+        Ok(v) => v,
+        Err(r) => return r,
+    };
+    let form = req.form();
+    if !futsunushi::csrf_valid(&req.headers, &web::field(&form, "csrf_token")) {
+        return web::forbidden();
+    }
+    let id: i64 = web::field(&form, "schedule_id").parse().unwrap_or(0);
+    let sched = {
+        let conn = state.db.lock().unwrap();
+        db::ci_schedule_by_id(&conn, id).ok().flatten()
+    };
+    if let Some(s) = sched {
+        if s.project_id == project.id {
+            let enabled = !s.enabled;
+            // Computed before locking: schedule_next_run reads
+            // the site time zone through the DB lock itself.
+            let next = if enabled {
+                hayatama::schedule_next_run(&state, &s.cron, db::now_unix()).unwrap_or(0)
+            } else {
+                0
+            };
+            let conn = state.db.lock().unwrap();
+            let _ = db::set_ci_schedule_enabled(&conn, id, enabled);
+            if enabled {
+                // Re-anchor the next run from now, so re-enabling
+                // a long-disabled schedule does not fire a stale
+                // slot immediately.
+                let _ = db::mark_ci_schedule_run(&conn, id, s.last_run_at, next);
+            }
+        }
+    }
+    web::redirect(&format!("/{}/settings", project.key))
+}
+
+pub async fn ci_schedule_delete(state: AppState, req: Request) -> Response {
+    let (_user, project) = match load_admin_project(&state, &req) {
+        Ok(v) => v,
+        Err(r) => return r,
+    };
+    let form = req.form();
+    if !futsunushi::csrf_valid(&req.headers, &web::field(&form, "csrf_token")) {
+        return web::forbidden();
+    }
+    let id: i64 = web::field(&form, "schedule_id").parse().unwrap_or(0);
+    let conn = state.db.lock().unwrap();
+    if let Ok(Some(s)) = db::ci_schedule_by_id(&conn, id) {
+        if s.project_id == project.id {
+            let _ = db::delete_ci_schedule(&conn, id);
+        }
     }
     web::redirect(&format!("/{}/settings", project.key))
 }

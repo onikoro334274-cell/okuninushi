@@ -2851,6 +2851,11 @@ pub(crate) fn repo_nav_html(
     ));
     out.push_str(&item("tags", &format!("/{key_e}/{repo_e}/tags"), "repo.tags"));
     out.push_str(&item(
+        "releases",
+        &format!("/{key_e}/{repo_e}/releases"),
+        "repo.releases",
+    ));
+    out.push_str(&item(
         "pulls",
         &format!("/{key_e}/{repo_e}/pulls"),
         "repo.pulls",
@@ -4905,6 +4910,24 @@ pub async fn repo_delete_submit(state: AppState, req: Request) -> Response {
         return repo_delete_page(state, req).await;
     }
     {
+        // Release asset files live outside the git directory;
+        // remove them first (the rows go with delete_repository).
+        let release_ids: Vec<i64> = {
+            let conn = state.db.lock().unwrap();
+            db::list_releases(&conn, ctx.repo.id)
+                .unwrap_or_default()
+                .iter()
+                .map(|r| r.id)
+                .collect()
+        };
+        for rid in release_ids {
+            let dir = state
+                .config
+                .data_dir
+                .join("release_assets")
+                .join(rid.to_string());
+            let _ = std::fs::remove_dir_all(dir);
+        }
         let conn = state.db.lock().unwrap();
         if db::delete_repository(&conn, ctx.repo.id).is_err() {
             return Response::text(500, "delete failed");

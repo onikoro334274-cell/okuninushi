@@ -476,6 +476,46 @@ tags.col.tag: タグ
 tags.empty: タグがありません
 tags.heading: タグ一覧
 tags.title: タグ
+repo.releases: リリース
+
+# ---- リリース ----
+releases.assets: 添付ファイル
+releases.badge.draft: ドラフト
+releases.badge.prerelease: プレリリース
+releases.col.asset: ファイル
+releases.col.assets: 添付
+releases.col.date: 日付
+releases.col.downloads: DL数
+releases.col.size: サイズ
+releases.col.tag: タグ
+releases.col.title: タイトル
+releases.create: リリースを作成
+releases.delete: 削除
+releases.empty: リリースがありません
+releases.error.create_failed: リリースの作成に失敗しました
+releases.error.duplicate: このタグのリリースは既にあります
+releases.error.invalid_tag: タグ名が不正です
+releases.error.tag_required: タグを選ぶか、新しいタグ名を入力してください
+releases.error.target_missing: タグの作成先が見つかりません
+releases.error.upload_bad_format: アップロードの形式が不正です
+releases.error.upload_failed: アップロードに失敗しました
+releases.error.upload_no_file: ファイルを選んでください
+releases.error.upload_too_large: ファイルが大きすぎます
+releases.form.body: 本文（Markdown可）
+releases.form.draft: ドラフトとして保存
+releases.form.name: タイトル
+releases.form.prerelease: プレリリース
+releases.form.tag_existing: 既存のタグ
+releases.form.tag_existing_none: （新しいタグを作る）
+releases.form.tag_new: 新しいタグ
+releases.form.target: タグの作成先（新しいタグのとき）
+releases.heading: リリース一覧
+releases.new: ＋ 新規リリース
+releases.new.title: リリースの作成
+releases.no_assets: 添付ファイルはまだありません
+releases.publish: 公開する
+releases.title: リリース
+releases.upload: ファイルを添付
 
 # ---- プルリクエスト ----
 issue.pulls: 関連プルリクエスト
@@ -885,6 +925,20 @@ ci.status.error: 設定エラー
 ci.event.push: push
 ci.event.pr: "PR #{number}"
 ci.event.manual: 手動
+ci.event.schedule: スケジュール
+ci.schedules.title: CIスケジュール
+ci.schedules.note: cron式で定期的にパイプラインを実行します。時刻はサイトのタイムゾーンで解釈され、実行はランナーのポーリングに相乗りします（最大で約1分の遅れがあります）。サーバー停止中に過ぎた回はまとめて1回だけ実行します。
+ci.schedules.name: 名前
+ci.schedules.repo: リポジトリ
+ci.schedules.branch: ブランチ
+ci.schedules.cron: cron式
+ci.schedules.state: 状態
+ci.schedules.next: 次回実行
+ci.schedules.enabled: 有効
+ci.schedules.disabled: 無効
+ci.schedules.toggle: 切替
+ci.schedules.add: 追加
+ci.schedules.none: スケジュールはまだ登録されていません。
 ci.col.number: 番号
 ci.col.status: 状態
 ci.col.event: きっかけ

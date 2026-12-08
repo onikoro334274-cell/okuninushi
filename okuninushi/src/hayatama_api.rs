@@ -123,6 +123,7 @@ pub async fn runner_heartbeat(state: AppState, req: Request) -> Response {
         let _ = db::touch_hayatama(&conn, runner.id);
     }
     hayatama::maybe_expire_unclaimed(&state);
+    hayatama::maybe_run_schedules(&state);
     api_json(200, "{}".to_string())
 }
 
@@ -134,6 +135,7 @@ pub async fn runner_next_job(state: AppState, req: Request) -> Response {
     hayatama::maybe_cleanup_logs(&state);
     hayatama::maybe_cleanup_artifacts(&state);
     hayatama::maybe_expire_unclaimed(&state);
+    hayatama::maybe_run_schedules(&state);
     let claimed = {
         let conn = match state.db.lock() {
             Ok(c) => c,
@@ -177,6 +179,74 @@ pub async fn runner_next_job(state: AppState, req: Request) -> Response {
                 spec.masked_values.iter().map(|s| jstr(s)).collect();
             let download_items: Vec<String> =
                 spec.downloads.iter().map(|s| jstr(s)).collect();
+            // Cache / services / matrix (DESIGN.md 5.44). Older
+            // runners ignore the extra fields; a spec without
+            // them is exactly the pre-5.44 shape.
+            let cache_json = match &spec.cache {
+                Some(def) => {
+                    let paths: Vec<String> = def.paths.iter().map(|p| jstr(p)).collect();
+                    let restore: Vec<String> =
+                        def.restore_keys.iter().map(|p| jstr(p)).collect();
+                    format!(
+                        "{{\"key\":{},\"restore_keys\":[{}],\"paths\":[{}]}}",
+                        jstr(&def.key),
+                        restore.join(","),
+                        paths.join(",")
+                    )
+                }
+                None => "null".to_string(),
+            };
+            let service_items: Vec<String> = spec
+                .services
+                .iter()
+                .map(|s| {
+                    let env_items: Vec<String> = s
+                        .env
+                        .iter()
+                        .map(|(k, v)| format!("{}:{}", jstr(k), jstr(v)))
+                        .collect();
+                    let port = s
+                        .port
+                        .map(|p| p.to_string())
+                        .unwrap_or_else(|| "null".to_string());
+                    format!(
+                        "{{\"name\":{},\"command\":{},\"env\":{{{}}},\"port\":{},\"wait_secs\":{}}}",
+                        jstr(&s.name),
+                        jstr(&s.command),
+                        env_items.join(","),
+                        port,
+                        s.wait_secs
+                    )
+                })
+                .collect();
+            let matrix_items: Vec<String> = spec
+                .matrix
+                .iter()
+                .map(|(k, v)| format!("{}:{}", jstr(k), jstr(v)))
+                .collect();
+            // Isolation (DESIGN.md 5.45). An additive field like
+            // the 5.44 ones: older runners ignore it (and run the
+            // job unisolated, the pre-5.45 behaviour — operators
+            // who rely on isolation must run a current runner).
+            let isolation_json = match &spec.isolation {
+                Some(def) => {
+                    let num = |v: Option<String>| v.unwrap_or_else(|| "null".to_string());
+                    format!(
+                        "{{\"mode\":\"torifune\",\"image\":{},\"memory_bytes\":{},\"cpu\":{},\"pids\":{}}}",
+                        jstr(&def.image),
+                        num(def.memory_bytes.map(|v| v.to_string())),
+                        num(def.cpu.map(|v| {
+                            if v.fract() == 0.0 {
+                                format!("{}", v as i64)
+                            } else {
+                                format!("{v}")
+                            }
+                        })),
+                        num(def.pids.map(|v| v.to_string())),
+                    )
+                }
+                None => "null".to_string(),
+            };
             api_json(
                 200,
                 format!(
@@ -184,7 +254,8 @@ pub async fn runner_next_job(state: AppState, req: Request) -> Response {
                      \"project_key\":{},\"repo\":{},\"repo_id\":{},\"event\":{},\
                      \"ref\":{},\"sha\":{},\"clone_path\":{},\
                      \"script\":[{}],\"after_script\":[{}],\"artifacts\":{},\
-                     \"downloads\":[{}],\
+                     \"downloads\":[{}],\"retry\":{},\"cache\":{},\
+                     \"services\":[{}],\"matrix\":{{{}}},\"isolation\":{},\
                      \"timeout_secs\":{},\"env\":{{{}}},\
                      \"masked_values\":[{}]}}",
                     spec.job_id,
@@ -202,6 +273,11 @@ pub async fn runner_next_job(state: AppState, req: Request) -> Response {
                     after_items.join(","),
                     artifacts_json,
                     download_items.join(","),
+                    spec.retry,
+                    cache_json,
+                    service_items.join(","),
+                    matrix_items.join(","),
+                    isolation_json,
                     spec.timeout_secs,
                     env_items.join(","),
                     masked_items.join(","),
@@ -631,21 +707,45 @@ fn pipeline_json(state: &AppState, p: &CiPipeline, with_jobs: bool) -> String {
     if with_jobs {
         let conn = state.db.lock().unwrap();
         let jobs = db::list_ci_jobs(&conn, p.id).unwrap_or_default();
+        let metas = db::ci_job_metas(&conn, p.id).unwrap_or_default();
         let items: Vec<String> = jobs
             .iter()
             .map(|j| {
+                let meta = metas.get(&j.id);
+                let def_name = meta
+                    .map(|m| m.def_name.clone())
+                    .unwrap_or_else(|| j.name.clone());
+                let when_status = meta
+                    .map(|m| m.when_status.clone())
+                    .unwrap_or_else(|| "success".to_string());
+                let matrix_items: Vec<String> = meta
+                    .map(|m| {
+                        m.matrix
+                            .iter()
+                            .map(|(k, v)| format!("{}:{}", jstr(k), jstr(v)))
+                            .collect()
+                    })
+                    .unwrap_or_default();
+                let dep_items: Vec<String> = meta
+                    .map(|m| m.depends_on.iter().map(|d| jstr(d)).collect())
+                    .unwrap_or_default();
                 format!(
-                    "{{\"id\":{},\"name\":{},\"stage\":{},\"status\":{},\
+                    "{{\"id\":{},\"name\":{},\"def_name\":{},\"stage\":{},\"status\":{},\
                      \"allow_failure\":{},\"exit_code\":{},\"runner_id\":{},\
-                     \"log_bytes\":{},\"started_at\":{},\"finished_at\":{}{}{}}}",
+                     \"log_bytes\":{},\"matrix\":{{{}}},\"depends_on\":[{}],\
+                     \"when_status\":{},\"started_at\":{},\"finished_at\":{}{}{}}}",
                     j.id,
                     jstr(&j.name),
+                    jstr(&def_name),
                     jstr(&j.stage),
                     jstr(&j.status),
                     j.allow_failure,
                     j.exit_code,
                     j.runner_id,
                     j.log_bytes,
+                    matrix_items.join(","),
+                    dep_items.join(","),
+                    jstr(&when_status),
                     j.started_at,
                     j.finished_at,
                     crate::web::iso_field("started_at", j.started_at),
@@ -746,7 +846,7 @@ pub async fn create_pipeline(state: AppState, req: Request) -> Response {
         hayatama::ConfigRead::Ok(y, c) => (y, c),
     };
     match hayatama::create_pipeline_from_config(
-        &state, &project, &repo, "manual", &ref_name, &sha, 0, user.id, &yaml, &cfg,
+        &state, &project, &repo, &disk, "manual", &ref_name, &sha, 0, user.id, &yaml, &cfg,
     ) {
         Some(p) => api_json(201, pipeline_json(&state, &p, true)),
         None => api_err(
@@ -817,7 +917,7 @@ pub async fn rerun_pipeline(state: AppState, req: Request) -> Response {
         hayatama::ConfigRead::Ok(y, c) => (y, c),
     };
     match hayatama::create_pipeline_from_config(
-        &state, &project, &repo, &orig.event, &orig.ref_name, &orig.sha, orig.pr_id,
+        &state, &project, &repo, &disk, &orig.event, &orig.ref_name, &orig.sha, orig.pr_id,
         user.id, &yaml, &cfg,
     ) {
         Some(p) => api_json(201, pipeline_json(&state, &p, true)),
