@@ -125,6 +125,7 @@ mod db;
 mod gantt_web;
 mod milestones_web;
 mod git_http;
+mod lfs;
 mod git_ops;
 mod highlight;
 mod holidays;
@@ -184,6 +185,16 @@ pub struct Config {
     /// repository pages (OKUNINUSHI_SSH_PORT). 22 when unset or
     /// invalid.
     pub ssh_port: u16,
+    /// Git LFS object store root: <lfs_dir>/<repo id>/objects/...
+    /// (OKUNINUSHI_LFS_DIR; default <data_dir>/lfs). docs/lfs-design.md.
+    pub lfs_dir: PathBuf,
+    /// Largest single LFS object in bytes
+    /// (OKUNINUSHI_LFS_MAX_OBJECT_BYTES; default 256 MiB, which stays
+    /// under ukihashi's --max-body-mb default of 512).
+    pub lfs_max_object: u64,
+    /// Total LFS bytes one repository may hold
+    /// (OKUNINUSHI_LFS_MAX_REPO_BYTES; default 4 GiB; 0 = unlimited).
+    pub lfs_max_repo: u64,
 }
 
 #[derive(Clone)]
@@ -266,7 +277,31 @@ fn load_config() -> Config {
         },
         _ => 22,
     };
+    let env_bytes = |name: &str, default: u64| -> u64 {
+        match std::env::var(name) {
+            Ok(v) if !v.trim().is_empty() => match v.trim().parse::<u64>() {
+                Ok(n) => n,
+                Err(_) => {
+                    eprintln!(
+                        "okuninushi: ignoring invalid {name} '{v}' (want a number of bytes); \
+                         using {default}"
+                    );
+                    default
+                }
+            },
+            _ => default,
+        }
+    };
+    let lfs_dir = match std::env::var("OKUNINUSHI_LFS_DIR") {
+        Ok(v) if !v.trim().is_empty() => PathBuf::from(v.trim()),
+        _ => data_dir.join("lfs"),
+    };
+    let lfs_max_object = env_bytes("OKUNINUSHI_LFS_MAX_OBJECT_BYTES", 256 * 1024 * 1024);
+    let lfs_max_repo = env_bytes("OKUNINUSHI_LFS_MAX_REPO_BYTES", 4 * 1024 * 1024 * 1024);
     Config {
+        lfs_dir,
+        lfs_max_object,
+        lfs_max_repo,
         bind: std::env::var("OKUNINUSHI_BIND").unwrap_or_else(|_| "127.0.0.1:3000".to_string()),
         repos_dir: data_dir.join("repos"),
         db_path: data_dir.join("okuninushi.db"),
@@ -457,6 +492,44 @@ fn build_router(state: AppState) -> Router {
             move |req: Request| {
                 let s = s.clone();
                 async move { git_http::service_rpc(s, req).await }
+            }
+        })
+        // Git LFS (Batch API + basic transfer; Basic auth like git).
+        .route("POST", "/:project/:repo/info/lfs/objects/batch", RouteOpts {
+            body_limit: lfs::BATCH_BODY_LIMIT,
+            streaming_body: false,
+        }, {
+            let s = state.clone();
+            move |req: Request| {
+                let s = s.clone();
+                async move { lfs::batch(s, req).await }
+            }
+        })
+        .route("PUT", "/:project/:repo/info/lfs/objects/:oid", RouteOpts {
+            body_limit: state.config.lfs_max_object,
+            streaming_body: true,
+        }, {
+            let s = state.clone();
+            move |req: Request| {
+                let s = s.clone();
+                async move { lfs::upload(s, req).await }
+            }
+        })
+        .route("GET", "/:project/:repo/info/lfs/objects/:oid", RouteOpts::default(), {
+            let s = state.clone();
+            move |req: Request| {
+                let s = s.clone();
+                async move { lfs::download(s, req).await }
+            }
+        })
+        .route("POST", "/:project/:repo/info/lfs/verify", RouteOpts {
+            body_limit: lfs::VERIFY_BODY_LIMIT,
+            streaming_body: false,
+        }, {
+            let s = state.clone();
+            move |req: Request| {
+                let s = s.clone();
+                async move { lfs::verify(s, req).await }
             }
         })
         // REST API (token/Basic auth only; see api.rs).
@@ -932,9 +1005,11 @@ fn build_router(state: AppState) -> Router {
         .get("/:key", h(&state, web::project_page))
         .get("/:key/settings", h(&state, web::project_settings_page))
         .post("/:key/members", h(&state, web::add_member))
+        .post("/:key/members/delete", h(&state, web::remove_member))
         .post("/:key/ai_settings", h(&state, web::update_ai_settings))
         .post("/:key/settings/pr_template", h(&state, web::update_pr_template))
         .post("/:key/settings/merge_rules", h(&state, web::update_merge_rule))
+        .post("/:key/settings/default_branch", h(&state, web::update_default_branch))
         .post("/:key/plugins", h(&state, web::update_plugin_settings))
         .post("/:key/repos", h(&state, web::create_repo))
         .get("/:key/issues", h(&state, issues_web::list_issues_page))

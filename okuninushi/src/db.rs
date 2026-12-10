@@ -1502,6 +1502,20 @@ pub fn add_member(conn: &Connection, project_id: i64, user_id: i64, role: &str) 
     }
 }
 
+/// Remove a member from a project (DESIGN.md 5.46). Only the
+/// membership row goes away; the account itself and everything it
+/// authored (issues, comments, commits) stay as they are.
+pub fn remove_member(conn: &Connection, project_id: i64, user_id: i64) -> Result<()> {
+    let existing = find_one(conn, "project_members", |r| {
+        gi(r, PROJECT_MEMBERS, "project_id") == project_id
+            && gi(r, PROJECT_MEMBERS, "user_id") == user_id
+    })?;
+    match existing {
+        Some(r) => del(conn, "project_members", r.rowid as i64),
+        None => Ok(()),
+    }
+}
+
 fn row_to_repo(r: &Row) -> Repository {
     Repository {
         id: r.rowid as i64,
@@ -4791,6 +4805,20 @@ pub fn set_merge_rule(
             Ok(())
         }
     }
+}
+
+/// Change a repository's default branch (DESIGN.md 5.46). The caller
+/// validates that the branch exists in the on-disk repository and
+/// moves the bare repository's HEAD symref to match; this only
+/// rewrites the recorded value.
+pub fn set_default_branch(
+    conn: &Connection,
+    repository_id: i64,
+    branch: &str,
+) -> Result<()> {
+    patch(conn, "repositories", repository_id, &[
+        ("default_branch", vt(branch)),
+    ])
 }
 
 #[derive(Debug, Clone)]

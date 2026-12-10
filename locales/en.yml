@@ -106,6 +106,7 @@ project.issue_counts: {total} total · {open} open
 project.issues: Issues
 project.login_id: Login ID
 project.member_add: Add member
+project.member_remove: Remove member
 project.member_none: No users available to add (every registered user is already a member)
 project.members: Members
 project.repo_create: Create repository
@@ -841,6 +842,10 @@ pulls.template.note: Used as the initial body of new pull requests. Leave empty 
 pulls.merge_rules.title: Merge approval rules
 pulls.merge_rules.note: Per-repository number of approvals required before merging (0 = no requirement). The PR author's own approval does not count.
 pulls.merge_rules.required: Required approvals
+repos.default_branch.title: Default branch
+repos.default_branch.note: Per-repository branch used for the repository top page, pull request targets and the clone default. The bare repository's HEAD is moved to match.
+repos.default_branch.label: Default branch
+repos.default_branch.none: No branches yet
 pulls.review.since_banner: "{count} commits were added since your last review"
 pulls.review.since_view: View changes since your last review
 pulls.review.since_title: "Changes since your last review ({from} -> {to})"

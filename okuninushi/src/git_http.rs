@@ -123,7 +123,7 @@ fn too_many_attempts() -> Response {
 /// None when the request carries no runner token (normal auth
 /// applies), Some(Ok) for a valid token, Some(Err) when a runner
 /// token was presented but the target does not resolve.
-fn runner_read_target(
+pub(crate) fn runner_read_target(
     state: &AppState,
     req: &Request,
     project_key: &str,
@@ -219,7 +219,7 @@ fn authorize_or_redirect(
 
 /// Resolve project + repository and check the caller's role.
 /// `write` = receive-pack (needs admin/developer), otherwise any member.
-fn authorize(
+pub(crate) fn authorize(
     state: &AppState,
     req: &Request,
     project_key: &str,

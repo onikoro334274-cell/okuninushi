@@ -51,7 +51,9 @@ const FORMAT_VERSION: u64 = 1;
 /// Components of the data directory that make up an instance, in
 /// walk order (the database file itself is handled separately).
 /// "ci" carries the CI job logs.
-const DIR_COMPONENTS: [&str; 4] = ["repos", "wiki_files", "plugins", "ci"];
+/// "lfs" carries the Git LFS objects when OKUNINUSHI_LFS_DIR is unset
+/// (an LFS store placed elsewhere must be backed up separately).
+const DIR_COMPONENTS: [&str; 5] = ["repos", "wiki_files", "plugins", "ci", "lfs"];
 
 // ---------------------------------------------------------------- time
 
@@ -319,7 +321,7 @@ fn file_mtime(md: &fs::Metadata) -> u64 {
 // the manifest; objects / arrays / strings / numbers / bool / null)
 
 #[derive(Debug, Clone, PartialEq)]
-enum JVal {
+pub(crate) enum JVal {
     Null,
     Bool(bool),
     Num(f64),
@@ -329,13 +331,13 @@ enum JVal {
 }
 
 impl JVal {
-    fn get(&self, key: &str) -> Option<&JVal> {
+    pub(crate) fn get(&self, key: &str) -> Option<&JVal> {
         match self {
             JVal::Obj(pairs) => pairs.iter().find(|(k, _)| k == key).map(|(_, v)| v),
             _ => None,
         }
     }
-    fn as_str(&self) -> Option<&str> {
+    pub(crate) fn as_str(&self) -> Option<&str> {
         match self {
             JVal::Str(s) => Some(s),
             _ => None,
@@ -347,7 +349,7 @@ impl JVal {
             _ => None,
         }
     }
-    fn as_arr(&self) -> Option<&Vec<JVal>> {
+    pub(crate) fn as_arr(&self) -> Option<&Vec<JVal>> {
         match self {
             JVal::Arr(a) => Some(a),
             _ => None,
@@ -542,7 +544,7 @@ impl<'a> JParser<'a> {
     }
 }
 
-fn parse_json(text: &[u8]) -> Result<JVal, String> {
+pub(crate) fn parse_json(text: &[u8]) -> Result<JVal, String> {
     let mut p = JParser { b: text, i: 0 };
     let v = p.value()?;
     p.ws();
@@ -552,7 +554,7 @@ fn parse_json(text: &[u8]) -> Result<JVal, String> {
     Ok(v)
 }
 
-fn json_escape(s: &str) -> String {
+pub(crate) fn json_escape(s: &str) -> String {
     let mut out = String::with_capacity(s.len() + 2);
     for c in s.chars() {
         match c {

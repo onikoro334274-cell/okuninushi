@@ -79,6 +79,29 @@ pub fn list_branches(repo: &Path) -> Vec<String> {
     }
 }
 
+/// The branch the repository's HEAD symref points at, or None when
+/// HEAD is detached or the repository cannot be read.
+pub fn head_branch(repo: &Path) -> Option<String> {
+    let p = repo.to_string_lossy();
+    run_git_ok(&["-C", &p, "symbolic-ref", "--quiet", "--short", "HEAD"])
+        .ok()
+        .map(|out| String::from_utf8_lossy(&out).trim().to_string())
+        .filter(|s| !s.is_empty())
+}
+
+/// Point HEAD at the given branch, so clones check it out by
+/// default (DESIGN.md 5.46). The target is passed as a full ref
+/// (`refs/heads/<branch>`), which never starts with a dash and so
+/// cannot be mistaken for a command-line option even for a branch
+/// whose name begins with one. Callers validate the branch against
+/// `list_branches` first.
+pub fn set_head_branch(repo: &Path, branch: &str) -> Result<(), String> {
+    let p = repo.to_string_lossy();
+    let target = format!("refs/heads/{branch}");
+    run_git_ok(&["-C", &p, "symbolic-ref", "HEAD", &target])?;
+    Ok(())
+}
+
 /// Tag names in the repository (refs/tags), raw (never C-style
 /// quoted), in git's own refname order. Used by the tag list page
 /// and the ref switcher.

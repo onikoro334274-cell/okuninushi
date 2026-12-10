@@ -87,6 +87,9 @@ cargo build --release
 | `OKUNINUSHI_ALLOW_REGISTRATION` | `1` | `0` で新規登録ページを無効化 |
 | `OKUNINUSHI_ADMIN_USER` / `OKUNINUSHI_ADMIN_PASSWORD` | — | ユーザーが1人もいない初回起動時に、この管理者を作成 |
 | `OKUNINUSHI_TRUSTED_PROXIES` | （空） | `X-Forwarded-For` / `X-Forwarded-Proto` を信頼する直接接続元のIP（カンマ区切り）。同一ホストの ukihashi 配下では `127.0.0.1` を指定すると、試行レート制限が実IPで効き、セッションCookieに `Secure` が付く。本体に直接届く配置では指定しないこと（docs/security.md §5 R-1） |
+| `OKUNINUSHI_LFS_DIR` | `<データ置き場>/lfs` | Git LFS の実体の置き場（リポジトリごとに分かれる）。data の外に出すと `okuninushi backup` に入らない。「Git LFS」参照 |
+| `OKUNINUSHI_LFS_MAX_OBJECT_BYTES` | `268435456`（256 MiB） | LFS の 1 ファイルの上限（バイト）。ukihashi の `--max-body-mb`（既定 512）を超えない値にする |
+| `OKUNINUSHI_LFS_MAX_REPO_BYTES` | `4294967296`（4 GiB） | 1 リポジトリの LFS 合計の上限（バイト）。`0` で無制限 |
 | `OKUNINUSHI_JOURNAL_RETENTION_DAYS` | `90` | 変更ジャーナル（通常の変更）の保持期間。日数か `forever`（無期限）。詳細は「運用」の「変更ジャーナルの保持」 |
 | `OKUNINUSHI_JOURNAL_AI_RETENTION_DAYS` | `180` | AIアカウントによる変更のジャーナルの保持期間。日数か `forever`（無期限） |
 | `OKUNINUSHI_JOURNAL_SEGMENT_MB` | `16` | ジャーナルセグメントのサイズ上限（MiB）。本体ファイル内のジャーナルがこの量を超えるとセグメントへアーカイブされる |
@@ -194,6 +197,21 @@ git push origin HEAD:main
 ```
 
 アカウントのパスワードも Basic 認証のパスワードとして使えます（トークン推奨）。
+
+#### Git LFS（未リリース）
+
+大きなバイナリは Git LFS で置けます（Batch API と basic transfer。設計は [docs/lfs-design.md](docs/lfs-design.md)）。
+サーバー側の設定は不要で、クライアントに git-lfs があれば、普段の clone の URL がそのまま使えます。
+
+```bash
+git lfs install                  # 初回だけ
+git lfs track "*.bin"
+git add .gitattributes model.bin && git commit -m "add model" && git push
+```
+
+認証は git と同じ（ログインID＋APIトークン）。権限もリポジトリと同じで、閲覧者と読み取り専用トークンは取得だけ、
+CI ランナーも取得だけです。1 ファイルの上限（既定 256 MiB）とリポジトリごとの合計（既定 4 GiB）は環境変数で変えられます
+（上の表の `OKUNINUSHI_LFS_*`）。ロック API（`git lfs lock`）は未対応です。
 
 #### Git over SSH
 

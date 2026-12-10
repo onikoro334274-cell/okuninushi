@@ -46,6 +46,22 @@ cargo build --release   # ワークスペースルートで
 | `--rate-per-min` | | 600 | IP 単位の1分あたりリクエスト上限。超過すると 429 を返す（`0` で無効） |
 | `--max-body-mb` | | 512 | Content-Length がこの値を超えるリクエストは 413 で拒否（git push の大きなボディを通すための上限） |
 
+## Git LFS を通すとき（未リリース）
+
+LFS の PUT／GET（本体のストリーム）も、ふつうのリクエストとして全体をメモリに載せずに中継されます。次の関係に注意してください
+（設計は [docs/lfs-design.md](lfs-design.md) 5・6 章）。
+
+- **1 ファイルの上限**：`--max-body-mb`（既定 512）は `Content-Length` がそれを超える要求を 413 で断ります。
+  Okuninushi 本体の LFS の 1 ファイルの上限（`OKUNINUSHI_LFS_MAX_OBJECT_BYTES`・既定 256 MiB）は、これを**超えない値**にします
+  （既定は 256 MiB ≤ 512 MiB）。本体の上限を上げるなら `--max-body-mb` も同じかそれ以上に上げてください。
+  chunked の本体には ukihashi の上限は掛からず、本体側の上限が止めます。
+- **レート制限**：`--rate-per-min`（既定 600・IP ごと）は 1 リクエストを 1 回と数えます。LFS は 1 ファイルあたり PUT と verify の 2 回なので、
+  数百ファイルを一度に push するリポジトリでは 429 になりえます。そのときは `--rate-per-min` を上げます（git-lfs は失敗を再試行します）。
+- **時間**：本体を読むときは「無通信 120 秒」で切れます（総時間の上限はありません）。遅い回線でも、データが流れ続けていれば切れません。
+- **href**：batch の応答の href は `scheme://host/...` の絶対 URL です。https にするには、本体に `OKUNINUSHI_TRUSTED_PROXIES=127.0.0.1`
+  を設定してください（ukihashi が付ける `X-Forwarded-Proto: https`・`X-Forwarded-Host` を信じます）。無いと http の href が返り、
+  クライアントの PUT が 301 に当たって失敗します。
+
 ## 振り分けの例
 
 ```bash

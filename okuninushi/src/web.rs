@@ -2100,6 +2100,61 @@ pub(crate) fn project_settings_page_inner(
             )
         }
     };
+    // Default branch: one small form per repository, on this same
+    // settings page next to the merge rules (DESIGN.md 5.46). The
+    // choices come from the on-disk repository, so a branch that
+    // does not exist can never be submitted.
+    let default_branch_section = {
+        let conn = state.db.lock().unwrap();
+        let repos = db::repos_for_project(&conn, project.id).unwrap_or_default();
+        if repos.is_empty() {
+            String::new()
+        } else {
+            let mut forms = String::new();
+            for r in &repos {
+                let disk = state.config.repos_dir.join(&r.disk_path);
+                let branches = git_ops::list_branches(&disk);
+                if branches.is_empty() {
+                    forms.push_str(&format!(
+                        "<p><code>{}</code> {}</p>",
+                        esc(&r.name),
+                        i18n::t(lang, "repos.default_branch.none")
+                    ));
+                    continue;
+                }
+                let mut options = String::new();
+                for b in &branches {
+                    let selected = if *b == r.default_branch { " selected" } else { "" };
+                    options.push_str(&format!(
+                        "<option value=\"{}\"{}>{}</option>",
+                        esc(b),
+                        selected,
+                        esc(b)
+                    ));
+                }
+                forms.push_str(&format!(
+                    "<form method=\"post\" action=\"/{}/settings/default_branch\">{}
+                     <p><code>{}</code> <label>{}
+                     <select name=\"branch\">{}</select></label>
+                     <input type=\"hidden\" name=\"repository_id\" value=\"{}\">
+                     <button type=\"submit\">{}</button></p></form>",
+                    esc(&key),
+                    csrf_field(&csrf),
+                    esc(&r.name),
+                    i18n::t(lang, "repos.default_branch.label"),
+                    options,
+                    r.id,
+                    i18n::t(lang, "common.save")
+                ));
+            }
+            format!(
+                "<h2>{}</h2><p>{}</p>{}",
+                i18n::t(lang, "repos.default_branch.title"),
+                i18n::t(lang, "repos.default_branch.note"),
+                forms
+            )
+        }
+    };
     // CI/CD: project variables and the per-repository
     // CI-required flag, next to the merge rules they interact with.
     let ci_sections = crate::hayatama_web::settings_sections(state, &project, lang, &csrf);
@@ -2158,6 +2213,41 @@ pub(crate) fn project_settings_page_inner(
             )
         }
     };
+    // Current members, each with a remove form (DESIGN.md 5.46).
+    // The last remaining admin cannot be removed; the handler
+    // enforces that, so the button is rendered for everyone.
+    let member_list_section = {
+        let conn = state.db.lock().unwrap();
+        let members = db::members_with_ids(&conn, project.id).unwrap_or_default();
+        if members.is_empty() {
+            String::new()
+        } else {
+            let mut rows = String::new();
+            for (uid, login, display, mrole) in &members {
+                rows.push_str(&format!(
+                    "<tr><td>{}</td><td>{}</td><td>{}</td><td>\
+                     <form method=\"post\" action=\"/{}/members/delete\">{}\
+                     <input type=\"hidden\" name=\"user_id\" value=\"{}\">\
+                     <button type=\"submit\">{}</button></form></td></tr>",
+                    esc(&user_label_text(display, login)),
+                    esc(login),
+                    esc(mrole),
+                    esc(&key),
+                    csrf_field(&csrf),
+                    uid,
+                    i18n::t(lang, "project.member_remove")
+                ));
+            }
+            format!(
+                "<h2>{}</h2><table><tr><th>{}</th><th>{}</th><th>{}</th><th></th></tr>{}</table>",
+                i18n::t(lang, "project.members"),
+                i18n::t(lang, "project.col.display_name"),
+                i18n::t(lang, "project.col.login"),
+                i18n::t(lang, "project.col.role"),
+                rows
+            )
+        }
+    };
     // Layout (DESIGN.md 5.42, GitHub/GitLab settings pattern):
     // a section navigation on the left and the settings grouped
     // into cards on the right. This is a re-arrangement of the
@@ -2189,9 +2279,10 @@ pub(crate) fn project_settings_page_inner(
          <p><label>{}<br><input name=\"name\" required></label> \
          <button type=\"submit\">{}</button></p></form>\
          {merge_rules_section}\
+         {default_branch_section}\
          {pr_template_section}\
          </section>\
-         <section class=\"settings-card\" id=\"sec-members\">{member_add_section}</section>\
+         <section class=\"settings-card\" id=\"sec-members\">{member_add_section}{member_list_section}</section>\
          <section class=\"settings-card\" id=\"sec-templates\">{templates_section}</section>\
          <section class=\"settings-card\" id=\"sec-ci\">{ci_sections}</section>\
          <section class=\"settings-card\" id=\"sec-integrations\">\
@@ -2227,10 +2318,12 @@ pub(crate) fn project_settings_page_inner(
         nav_ci = i18n::t(lang, "settings.nav.ci"),
         nav_integrations = i18n::t(lang, "settings.nav.integrations"),
         member_add_section = member_add_section,
+        member_list_section = member_list_section,
         plugins_section = plugins_section,
         templates_section = templates_section,
         pr_template_section = pr_template_section,
         merge_rules_section = merge_rules_section,
+        default_branch_section = default_branch_section,
         ci_sections = ci_sections,
         automation_section = automation_section,
         webhooks_section = webhooks_section
@@ -2447,6 +2540,60 @@ pub async fn update_merge_rule(state: AppState, req: Request) -> Response {
     redirect(&format!("/{key}/settings"))
 }
 
+/// Change one repository's default branch (DESIGN.md 5.46).
+/// Project admins only. The submitted branch must exist in the
+/// on-disk repository; the bare repository's HEAD symref and the
+/// recorded default are moved together, and a failure halfway
+/// rolls the symref back so the two never disagree. An invalid
+/// submission is dropped silently back to the settings page, the
+/// same no-error-surface style as the other settings forms.
+pub async fn update_default_branch(state: AppState, req: Request) -> Response {
+    let user = match require_user(&state, &req.headers) {
+        Ok(u) => u,
+        Err(r) => return r,
+    };
+    let form = req.form();
+    if !futsunushi::csrf_valid(&req.headers, &field(&form, "csrf_token")) {
+        return forbidden();
+    }
+    let key = req.param("key").unwrap_or("").to_string();
+    let (project, role) = match load_project_for(&state, &user, &key) {
+        Some(v) => v,
+        None => return not_found(),
+    };
+    if role != "admin" {
+        return forbidden();
+    }
+    let repo_id: i64 = field(&form, "repository_id").parse().unwrap_or(0);
+    let branch = field(&form, "branch").to_string();
+    let repo = {
+        let conn = state.db.lock().unwrap();
+        db::repo_by_id(&conn, repo_id)
+            .ok()
+            .flatten()
+            .filter(|r| r.project_id == project.id)
+    };
+    if let Some(repo) = repo {
+        if branch != repo.default_branch {
+            let disk = state.config.repos_dir.join(&repo.disk_path);
+            if git_ops::list_branches(&disk).iter().any(|b| *b == branch) {
+                let old_head = git_ops::head_branch(&disk);
+                if git_ops::set_head_branch(&disk, &branch).is_ok() {
+                    let conn = state.db.lock().unwrap();
+                    if db::set_default_branch(&conn, repo.id, &branch).is_err() {
+                        // Roll the symref back so HEAD and the
+                        // recorded default stay in agreement.
+                        if let Some(old) = old_head {
+                            let _ = git_ops::set_head_branch(&disk, &old);
+                        }
+                    }
+                }
+            }
+        }
+    }
+    redirect(&format!("/{key}/settings"))
+}
+
 pub async fn add_member(state: AppState, req: Request) -> Response {
     let user = match require_user(&state, &req.headers) {
         Ok(u) => u,
@@ -2473,6 +2620,45 @@ pub async fn add_member(state: AppState, req: Request) -> Response {
         let conn = state.db.lock().unwrap();
         if let Ok(Some(target)) = db::user_by_login(&conn, login.trim()) {
             let _ = db::add_member(&conn, project.id, target.id, &member_role);
+        }
+    }
+    redirect(&format!("/{key}/settings"))
+}
+
+/// Remove a member from a project (DESIGN.md 5.46). Project
+/// admins only. The project's last remaining admin cannot be
+/// removed (which also covers a sole admin removing themselves);
+/// such a submission is dropped silently back to the settings
+/// page, the same no-error-surface style as the other settings
+/// forms. Authorship of the member's issues, comments and
+/// commits is unaffected.
+pub async fn remove_member(state: AppState, req: Request) -> Response {
+    let user = match require_user(&state, &req.headers) {
+        Ok(u) => u,
+        Err(r) => return r,
+    };
+    let form = req.form();
+    if !futsunushi::csrf_valid(&req.headers, &field(&form, "csrf_token")) {
+        return forbidden();
+    }
+    let key = req.param("key").unwrap_or("").to_string();
+    let (project, role) = match load_project_for(&state, &user, &key) {
+        Some(v) => v,
+        None => return not_found(),
+    };
+    if role != "admin" {
+        return forbidden();
+    }
+    let target_id: i64 = field(&form, "user_id").parse().unwrap_or(0);
+    {
+        let conn = state.db.lock().unwrap();
+        let members = db::members_with_ids(&conn, project.id).unwrap_or_default();
+        let target = members.iter().find(|(uid, _, _, _)| *uid == target_id);
+        if let Some((_, _, _, target_role)) = target {
+            let admin_count = members.iter().filter(|(_, _, _, r)| r == "admin").count();
+            if !(target_role == "admin" && admin_count <= 1) {
+                let _ = db::remove_member(&conn, project.id, target_id);
+            }
         }
     }
     redirect(&format!("/{key}/settings"))

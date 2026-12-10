@@ -9,6 +9,40 @@
 現行形式への移行完了を確認したうえで v2.25 で外した（詳細は v2.25 のエントリ）。旧形式のままの
 データは現行版では読めない。
 
+## 未リリース — 2026-12-10（Git LFS 対応）
+
+本体に Git LFS のサーバー機能を追加（設計は `docs/lfs-design.md`・DESIGN.md「Git LFS 対応（未リリース）」の節）。
+DB の変更は無い。追加の依存クレートも無い。
+
+- **Batch API と basic transfer**：`POST <repo>.git/info/lfs/objects/batch`、`PUT`／`GET …/objects/<oid>`、`POST …/verify`。
+  認証・権限は git の HTTP と同じ（Basic の API トークン・非メンバー 404・viewer と読み取り専用トークンは取得のみ）。
+  CI ランナーのトークンは取得のみ。locks API は未実装
+- **保存**：`<OKUNINUSHI_LFS_DIR（既定 <data>/lfs）>/<リポジトリID>/objects/<aa>/<bb>/<oid>`。受信は tmp に流しながら
+  sha256 と大きさを照合し、一致したときだけ rename（不一致・上限超過・切断で tmp を残さない）
+- **上限**：`OKUNINUSHI_LFS_MAX_OBJECT_BYTES`（1 ファイル・既定 256 MiB）・`OKUNINUSHI_LFS_MAX_REPO_BYTES`（リポジトリ合計・既定 4 GiB・0 で無制限）
+- **ukihashi 越し**：href は信頼するプロキシの `X-Forwarded-Proto` に従い https の絶対 URL。ukihashi の `--max-body-mb`
+  （既定 512）を超えない値を 1 ファイルの既定にした（docs/reverse-proxy.md）
+- バックアップ（`okuninushi backup`）の対象に `lfs` を追加（既定の置き場のとき）
+- 共有部品の可視性だけ変更（`git_http::authorize`・`runner_read_target`・`ukemochi` の JSON 部品を `pub(crate)`）
+- 試験：`lfs.rs` の単体 9 件・`tests/lfs_check.py`（46・バックアップの復元を含む）・`tests/lfs_git_check.py`（本物の git-lfs・15）・`tests/lfs_proxy_check.py`（ukihashi 越し・4）。
+  `tests/recovery_check.py` の BINARY が Windows の `.exe` を探すようにした
+
+## v2.46 — 2026-12-10（デフォルトブランチの変更・プロジェクトメンバーの削除）
+
+基本操作の欠けを2件直した（設計は
+DESIGN.md 5.46 節）。DB 変更はない。
+
+- **デフォルトブランチの変更**：プロジェクト設定の
+  「リポジトリ」カードに、リポジトリごとの変更フォームを
+  追加。選択肢は実リポジトリのブランチ一覧から作る。
+  プロジェクト管理者のみ。ベアリポジトリの HEAD symref と
+  DB の記録を一緒に移動し、失敗時は symref を戻して
+  食い違いを防ぐ
+- **プロジェクトメンバーの削除**：プロジェクト設定の
+  「メンバー」カードにメンバー一覧と各行の削除ボタンを
+  追加。プロジェクト管理者のみ。最後の管理者は外せない。
+  アカウントと帰属（チケット・コメント・コミット）は残る
+
 ## v2.45 — 2026-12-08（CI ステップ隔離：Torifune 連携）
 
 v2.44 で見送った CI ステップの隔離実行を自作

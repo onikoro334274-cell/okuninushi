@@ -105,6 +105,7 @@ project.issue_counts: 全{total}件・未完了{open}件
 project.issues: チケット
 project.login_id: ログインID
 project.member_add: メンバー追加
+project.member_remove: メンバーから外す
 project.member_none: 追加できるユーザーはいません（登録済みユーザーは全員メンバーです）
 project.members: メンバー
 project.repo_create: リポジトリ作成
@@ -844,6 +845,10 @@ pulls.template.note: 新規PRの説明欄の初期値です。空にするとテ
 pulls.merge_rules.title: マージ承認ルール
 pulls.merge_rules.note: リポジトリごとに、マージに必要な承認数を指定します（0で無条件）。PR作成者本人の承認は数えません。
 pulls.merge_rules.required: 必要な承認数
+repos.default_branch.title: デフォルトブランチ
+repos.default_branch.note: リポジトリごとに、トップ表示・PRの宛先・cloneの既定になるブランチを指定します。ベアリポジトリのHEADも合わせて移動します。
+repos.default_branch.label: デフォルトブランチ
+repos.default_branch.none: ブランチがまだありません
 pulls.review.since_banner: "前回レビュー以降に {count} 件のコミットが追加されています"
 pulls.review.since_view: 前回レビュー以降の差分を見る
 pulls.review.since_title: "前回レビュー以降の差分（{from} → {to}）"

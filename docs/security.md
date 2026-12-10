@@ -138,6 +138,7 @@ Okuninushi の信頼境界、認証・認可モデル、想定脅威と対策、
 | T-13 | プラグインHTTP配信を踏み台にしたSSRF | 宛先はマニフェストのみが情報源。ホスト名を解決し、リンクローカル（169.254.0.0/16、fe80::/10）が1つでも含まれれば配信を拒否する。接続先は解決済みアドレスで、再解決しない | `plugins.rs` is_link_local / deliver_http | ― |
 | T-14 | 巨大リクエスト・配信暴走によるリソース枯渇 | ルート別のボディ上限（通常2MiB、Wiki添付12MiB、git転送512MiB）。ukihashi の IP単位レート制限（既定600回/分）とボディ上限（既定512MB）。プラグイン配信は10秒タイムアウト・同時4件・出力取込64KB上限 | `okuninushi/src/main.rs` の RouteOpts、`kunitokotachi/src/router.rs`、`ukihashi/src/main.rs`、`plugins.rs` | ― |
 | T-15 | 認証情報の平文保存・セッション固定 | パスワードは argon2id、APIトークンとセッションは SHA-256 ハッシュのみを保存する。セッショントークンはログイン成功のたびに新規発行され、利用者が値を固定することはできない | `auth.rs`、`db.rs` create_session / create_api_token、`web.rs` login_submit | ― |
+| T-17 | Git LFS 経由の不正な保存・容量の食いつぶし・パスの細工（未リリース） | 認証・権限は git の HTTP と同じ `git_http::authorize`（viewer と読み取り専用トークンは取得のみ・CI ランナーは取得のみ・非メンバー 404）。oid は小文字 16 進 64 桁だけをパスに使う。受信は一時ファイルに流しながら sha256 と大きさを照合し、一致したときだけ本名にする。1 ファイルとリポジトリ合計の上限（実際に受けた byte で数える）。置き場はリポジトリごと（他リポジトリの oid は取れない）。batch の JSON は深さ・件数・本文の大きさを制限 | `lfs.rs`、設計は [docs/lfs-design.md](lfs-design.md) | ○（`tests/lfs_check.py`・`lfs_git_check.py`。`security_check.py` には未収録） |
 
 > 注: 実装とテストで裏付けられない対策は載せていない（「テスト」列が ― の項目は、
 > 実装は存在するが自動テストでは検証していないことを示す）。

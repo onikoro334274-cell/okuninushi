@@ -41,7 +41,8 @@ import time
 import urllib.parse
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-BINARY = os.path.join(ROOT, "target", "release", "okuninushi")
+BINARY = os.path.join(ROOT, "target", "release",
+                      "okuninushi.exe" if os.name == "nt" else "okuninushi")
 
 ADMIN_PW = "admin-pass-123"
 
@@ -143,12 +144,17 @@ def run(cmd, env=None, check_rc=True):
     return proc
 
 
-def start_server(tmp, env, port):
+def start_server(tmp, env, port, log_path=None):
+    """Start `okuninushi serve`. The server logs every request to stdout;
+    with the default PIPE nobody reads it, so a long test can fill the
+    pipe and freeze the server inside a log write. Tests that move a lot
+    of traffic pass `log_path` to log to a file instead."""
     env = dict(env)
     env["OKUNINUSHI_BIND"] = f"127.0.0.1:{port}"
+    out = open(log_path, "ab") if log_path else subprocess.PIPE
     server = subprocess.Popen(
         [BINARY, "serve"], cwd=tmp, env=env,
-        stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
+        stdout=out, stderr=subprocess.STDOUT, text=not log_path,
     )
     deadline = time.time() + 30
     while True:
