@@ -1,6 +1,6 @@
 # Okuninushi 設計
 
-版：2.46（変更の履歴は CHANGELOG.md を参照）目的：GitHub／GitLab風のGitホスティングに、Redmineのチケット・工数・ナレッジ（Wiki）を統合し、AIがコミットやチケット操作を行える、自分専用の開発基盤を作る。
+版：2.47（変更の履歴は CHANGELOG.md を参照）目的：GitHub／GitLab風のGitホスティングに、Redmineのチケット・工数・ナレッジ（Wiki）を統合し、AIがコミットやチケット操作を行える、自分専用の開発基盤を作る。
 
 ---
 
@@ -553,18 +553,6 @@ CHANGELOG と本書の過去版の節に残っていた内部向けの表記と�
 - **プロジェクト設定 UI の再構成**：`/:key/settings` を GitHub／GitLab 型（左にセクションナビ、右にグループ化されたカード）に組み替えた。区分は 一般／リポジトリ／メンバー／テンプレート／CI/CD／連携 で、カード間の余白（24px）でグルーピングし、色は共通トークンのみ。スクロールスパイ（IntersectionObserver、JS 無効時は通常のアンカーリンクとして動作）と狭幅時の縦積みを追加した。フォーム・項目・POST 契約は全て無変更で、旧 URL の互換も不要（ルート不変）。プロジェクト自体の削除のような破壊的操作は製品に存在しないため Danger zone は設けていない（個別の削除ボタンは各セクション内に留まる）
 - **レビュー提出のデッドロック修正**：跨ぎ PR 対応で入れた `pr_source_tip`（内部で DB ロックを取る）を、レビュー提出ハンドラが DB ロック保持中に呼んでいたため、レビュー POST が無応答になっていた（export テストで検出）。チップ解決をロック取得前に移し、他の呼び出し箇所も全て監査した
 
-### Git LFS 対応（未リリース）
-
-大きなバイナリを Git LFS で置けるようにした。設計の全文は `docs/lfs-design.md`。DB の変更は無い。
-
-- **経路**：`<repo>.git/info/lfs/objects/batch`（POST）・`objects/<oid>`（PUT／GET）・`verify`（POST）。Batch API と basic transfer のみ。locks API は未実装（本物の git-lfs は push のたびに locks/verify を呼び、404 でも push は通る）。実装は `okuninushi/src/lfs.rs`。
-- **認証・権限**：git の HTTP と同じ `git_http::authorize`（Basic の API トークン／パスワード・非メンバー 404・viewer と読み取り専用トークンは取得のみ）。CI ランナーのトークンは取得のみ。
-- **保存**：`<lfs_dir>/<リポジトリID>/objects/<aa>/<bb>/<oid>`（既定 `<data>/lfs`・`OKUNINUSHI_LFS_DIR`）。本体は同じ置き場の tmp に流しながら sha256 と byte 数を取り、oid と予告された大きさに一致したときだけ rename。不一致・上限・切断では tmp を残さない。
-- **上限**：1 ファイル（`OKUNINUSHI_LFS_MAX_OBJECT_BYTES`・既定 256 MiB・ukihashi の `--max-body-mb` 既定 512 を超えない）とリポジトリ合計（`OKUNINUSHI_LFS_MAX_REPO_BYTES`・既定 4 GiB・0 で無制限）。合計は実際に受けた byte で数え、使用量は起動後の最初の upload で一度だけ走査してメモリに持つ。
-- **href**：絶対 URL。ukihashi の背後（信頼するプロキシの `X-Forwarded-Proto: https`）では https。
-- **共有の変更**：`git_http::authorize`／`runner_read_target` を `pub(crate)` に、`ukemochi` の JSON 部品を `pub(crate)` に、バックアップの対象に `lfs` を追加。
-- **やらないこと**：locks API・GC・SSH 経由・tus・フォーク先への実体のコピー（設計だけ・docs/lfs-design.md 7〜8 章）。
-
 ### 5.43 リリース機能とソースアーカイブのダウンロード（v2.43）
 
 要望を受けて、GitHub の「Download ZIP」と Releases 相当を追加した。DB 変更は追加のみ（新テーブル2件、マイグレーション `0028_releases`）で、既存データの変換は不要。
@@ -622,6 +610,18 @@ CHANGELOG と本書の過去版の節に残っていた内部向けの表記と�
 - **画面**：プロジェクト設定の「メンバー」カードに、現在のメンバー一覧（表示名・ログインID・ロール）を追加し、各行に「メンバーから外す」ボタンを置いた
 - **削除処理**：プロジェクト管理者のみ。消えるのは `project_members` の行だけで、アカウント自体と、その人のチケット・コメント・コミットの帰属は残る。**最後の管理者は外せない**（唯一の管理者が自分を外す場合も含む）。該当する送信は他の設定フォームと同じく、エラー画面を出さず設定画面へ戻す
 - **テスト**：単体テスト 132 件合格。テスト環境の使い捨てインスタンスで実地検証した（17 項目：フォーム表示・変更・HEAD と DB の一致・clone の追随・存在しないブランチの拒否・メンバー追加／削除・最後の管理者の保護・非管理者の拒否）
+
+### 5.47 Git LFS 対応（v2.47）
+
+大きなバイナリを Git LFS で置けるようにした。設計の全文は `docs/lfs-design.md`。DB の変更は無い。
+
+- **経路**：`<repo>.git/info/lfs/objects/batch`（POST）・`objects/<oid>`（PUT／GET）・`verify`（POST）。Batch API と basic transfer のみ。locks API は未実装（本物の git-lfs は push のたびに locks/verify を呼び、404 でも push は通る）。実装は `okuninushi/src/lfs.rs`。
+- **認証・権限**：git の HTTP と同じ `git_http::authorize`（Basic の API トークン／パスワード・非メンバー 404・viewer と読み取り専用トークンは取得のみ）。CI ランナーのトークンは取得のみ。
+- **保存**：`<lfs_dir>/<リポジトリID>/objects/<aa>/<bb>/<oid>`（既定 `<data>/lfs`・`OKUNINUSHI_LFS_DIR`）。本体は同じ置き場の tmp に流しながら sha256 と byte 数を取り、oid と予告された大きさに一致したときだけ rename。不一致・上限・切断では tmp を残さない。
+- **上限**：1 ファイル（`OKUNINUSHI_LFS_MAX_OBJECT_BYTES`・既定 256 MiB・ukihashi の `--max-body-mb` 既定 512 を超えない）とリポジトリ合計（`OKUNINUSHI_LFS_MAX_REPO_BYTES`・既定 4 GiB・0 で無制限）。合計は実際に受けた byte で数え、使用量は起動後の最初の upload で一度だけ走査してメモリに持つ。
+- **href**：絶対 URL。ukihashi の背後（信頼するプロキシの `X-Forwarded-Proto: https`）では https。
+- **共有の変更**：`git_http::authorize`／`runner_read_target` を `pub(crate)` に、`ukemochi` の JSON 部品を `pub(crate)` に、バックアップの対象に `lfs` を追加。
+- **やらないこと**：locks API・GC・SSH 経由・tus・フォーク先への実体のコピー（設計だけ・docs/lfs-design.md 7〜8 章）。
 
 ## 6. データモデル（主要テーブルのみ）
 

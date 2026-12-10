@@ -46,7 +46,7 @@ cargo build --release   # ワークスペースルートで
 | `--rate-per-min` | | 600 | IP 単位の1分あたりリクエスト上限。超過すると 429 を返す（`0` で無効） |
 | `--max-body-mb` | | 512 | Content-Length がこの値を超えるリクエストは 413 で拒否（git push の大きなボディを通すための上限） |
 
-## Git LFS を通すとき（未リリース）
+## Git LFS を通すとき（v2.47）
 
 LFS の PUT／GET（本体のストリーム）も、ふつうのリクエストとして全体をメモリに載せずに中継されます。次の関係に注意してください
 （設計は [docs/lfs-design.md](lfs-design.md) 5・6 章）。

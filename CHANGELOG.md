@@ -9,9 +9,9 @@
 現行形式への移行完了を確認したうえで v2.25 で外した（詳細は v2.25 のエントリ）。旧形式のままの
 データは現行版では読めない。
 
-## 未リリース — 2026-12-10（Git LFS 対応）
+## v2.47 — 2026-12-10（Git LFS 対応）
 
-本体に Git LFS のサーバー機能を追加（設計は `docs/lfs-design.md`・DESIGN.md「Git LFS 対応（未リリース）」の節）。
+本体に Git LFS のサーバー機能を追加（設計は `docs/lfs-design.md`・DESIGN.md 5.47 節）。
 DB の変更は無い。追加の依存クレートも無い。
 
 - **Batch API と basic transfer**：`POST <repo>.git/info/lfs/objects/batch`、`PUT`／`GET …/objects/<oid>`、`POST …/verify`。

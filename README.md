@@ -198,7 +198,7 @@ git push origin HEAD:main
 
 アカウントのパスワードも Basic 認証のパスワードとして使えます（トークン推奨）。
 
-#### Git LFS（未リリース）
+#### Git LFS（v2.47）
 
 大きなバイナリは Git LFS で置けます（Batch API と basic transfer。設計は [docs/lfs-design.md](docs/lfs-design.md)）。
 サーバー側の設定は不要で、クライアントに git-lfs があれば、普段の clone の URL がそのまま使えます。
